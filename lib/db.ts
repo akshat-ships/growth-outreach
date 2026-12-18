@@ -11,7 +11,8 @@ const g = globalThis as unknown as { __gops?: Promise<Driver> };
 const current = new AsyncLocalStorage<Runner>();
 
 async function open(): Promise<Driver> {
-  const url = (process.env.DATABASE_URL ?? '').trim();
+  // Demo data never goes into the live database, even when its address is set.
+  const name = mode() === 'demo' ? 'DEMO_DATABASE_URL' : 'DATABASE_URL', url = (process.env[name] ?? '').trim();
   let d: Driver;
   if (url) {
     const { Pool } = await import('pg');
@@ -30,7 +31,7 @@ async function open(): Promise<Driver> {
       },
     };
   } else {
-    if (onVercel()) throw new Error('DATABASE_URL is not set. On Vercel the app needs a hosted Postgres database.');
+    if (onVercel()) throw new Error(name + ' is not set. On Vercel the app needs a hosted Postgres database.');
     const { PGlite } = await import('@electric-sql/pglite');
     let dir: string | undefined;
     if (process.env.PGLITE_DIR !== 'memory') {
@@ -54,7 +55,7 @@ async function open(): Promise<Driver> {
     await t.query(`insert into meta(key, value) values ('mode', $1) on conflict do nothing`, [JSON.stringify(mode())]);
     const made = (await t.query(`select value from meta where key='mode'`, [])).rows[0].value;
     if (made !== mode()) {
-      throw new Error(`This database was created in ${made} mode but APP_MODE is ${mode()}. Use a separate DATABASE_URL for each.`);
+      throw new Error(`This database was created in ${made} mode but APP_MODE is ${mode()}. Use a separate database for each.`);
     }
     await t.query(SEED);
   });

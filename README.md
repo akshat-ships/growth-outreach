@@ -18,7 +18,11 @@ It starts in **demo mode**: fictional companies, a simulated inbox, calendar and
 
 ## Go live
 
-Set these in `.env`, then restart. Use **Settings > Test accounts** before the first run.
+```bash
+npm run setup
+```
+
+This asks for each key below, checks it, saves it to `.env` and can copy the ones GitHub needs. Run it again any time to add what you skipped. To do it by hand, set these in `.env` and restart. Use **Settings > Test accounts** before the first run.
 
 | Setting | For | Where to get it |
 |---|---|---|

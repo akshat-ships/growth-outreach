@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-process.env.APP_MODE = 'demo'; process.env.PGLITE_DIR = process.env.TEST_DATABASE_URL ? '' : 'memory'; process.env.DATABASE_URL = process.env.TEST_DATABASE_URL ?? '';
+process.env.APP_MODE = 'demo'; process.env.PGLITE_DIR = process.env.TEST_DATABASE_URL ? '' : 'memory'; process.env.DEMO_DATABASE_URL = process.env.TEST_DATABASE_URL ?? '';
 import { closeDb, one, q } from '@/lib/db';
 import { drain, startRun } from '@/lib/orchestrator';
 import { approve, sendMessage, sweepFollowUps } from '@/lib/agents/outreach';
