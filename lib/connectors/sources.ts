@@ -1,0 +1,66 @@
+/** Discovery and research sources. */
+import { XMLParser } from 'fast-xml-parser';
+import { keys } from '../config';
+import { api, getText, HttpError } from './http';
+import { normName } from '../rules/domain';
+
+export type Item = { source: 'TechCrunch' | 'Dealroom' | 'Google News'; title: string; url: string; text: string; published: string | null };
+
+const xml = new XMLParser({ ignoreAttributes: true, processEntities: true, htmlEntities: true });
+const plain = (s: unknown) => String(s ?? '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+const RAISE = /\brais(es|ed|ing)\b|\bseries [a-c]\b|\bfunding\b|\bsecures\b|\bround\b/i;
+
+export function parseRss(body: string, source: Item['source']): Item[] {
+  const items = xml.parse(body)?.rss?.channel?.item ?? [];
+  return (Array.isArray(items) ? items : [items]).map((i: any) => {
+    const d = new Date(i.pubDate);
+    return { source, title: plain(i.title), url: plain(i.link), text: plain(i.description).slice(0, 800), published: isNaN(+d) ? null : d.toISOString() };
+  }).filter((i: Item) => i.title && /^https?:/.test(i.url));
+}
+
+export async function techCrunch(): Promise<Item[]> {
+  const feeds = ['https://techcrunch.com/category/venture/feed/', 'https://techcrunch.com/category/startups/feed/'];
+  const got = await Promise.allSettled(feeds.map(async (f) => parseRss(await getText(f), 'TechCrunch')));
+  if (got.every((g) => g.status === 'rejected')) throw (got[0] as PromiseRejectedResult).reason;
+  return got.flatMap((g) => (g.status === 'fulfilled' ? g.value : [])).filter((i) => RAISE.test(i.title + i.text));
+}
+export async function googleNews(): Promise<Item[]> {
+  const qs = ['"Series A" software startup raises when:7d', '"Series B" SaaS raises when:7d', '"Series C" software raises when:7d'];
+  const got = await Promise.allSettled(qs.map(async (s) =>
+    parseRss(await getText(`https://news.google.com/rss/search?q=${encodeURIComponent(s)}&hl=en-US&gl=US&ceid=US:en`), 'Google News').slice(0, 25)));
+  if (got.every((g) => g.status === 'rejected')) throw (got[0] as PromiseRejectedResult).reason;
+  return got.flatMap((g) => (g.status === 'fulfilled' ? g.value : [])).filter((i) => RAISE.test(i.title));
+}
+
+export type Hit = { title: string; link: string; snippet: string; date?: string };
+export async function search(query: string, num = 8): Promise<Hit[]> {
+  const r = await api('https://google.serper.dev/search', {
+    label: 'Serper', method: 'POST', safe: true, headers: { 'X-API-KEY': keys.serper(), 'content-type': 'application/json' }, body: JSON.stringify({ q: query, num }),
+  });
+  return (r.organic ?? []).map((h: any) => ({ title: String(h.title ?? ''), link: String(h.link ?? ''), snippet: String(h.snippet ?? ''), date: h.date }));
+}
+export async function dealroom(): Promise<Item[]> {
+  const hits = await search('site:dealroom.co "Series A" OR "Series B" OR "Series C" B2B SaaS company funding', 10);
+  return hits.map((h) => ({ source: 'Dealroom', title: h.title, url: h.link, text: h.snippet, published: null }));
+}
+
+export type Job = { title: string; url: string; location: string; text: string; updated: string | null };
+/** Greenhouse's public job board API. The board name must match the company, since slugs are guessable. */
+export async function greenhouse(tokens: string[], companyName: string): Promise<{ url: string; jobs: Job[] } | null> {
+  for (const t of [...new Set(tokens)].slice(0, 4)) {
+    try {
+      const b = await api(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(t)}`, { label: 'Greenhouse' });
+      const a = normName(b.name ?? ''), c = normName(companyName);
+      if (!a || !(a.includes(c) || c.includes(a))) continue;
+      const r = await api(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(t)}/jobs?content=true`, { label: 'Greenhouse' });
+      return {
+        url: `https://boards.greenhouse.io/${t}`,
+        jobs: (r.jobs ?? []).map((x: any) => ({
+          title: String(x.title), url: String(x.absolute_url), location: x.location?.name ?? '', updated: x.updated_at ?? null,
+          text: plain(String(x.content ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')),
+        })),
+      };
+    } catch (e) { if (!(e instanceof HttpError && e.status === 404)) throw e; }
+  }
+  return null;
+}

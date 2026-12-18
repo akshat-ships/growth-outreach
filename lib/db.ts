@@ -1,0 +1,99 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { SCHEMA } from './schema';
+import { mode, onVercel } from './config';
+
+type Runner = { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> };
+type Driver = Runner & { tx: <T>(fn: (r: Runner) => Promise<T>) => Promise<T>; close: () => Promise<void> };
+
+const g = globalThis as unknown as { __gops?: Promise<Driver> };
+const current = new AsyncLocalStorage<Runner>();
+
+async function open(): Promise<Driver> {
+  const url = (process.env.DATABASE_URL ?? '').trim();
+  let d: Driver;
+  if (url) {
+    const { Pool } = await import('pg');
+    const pool = new Pool({ connectionString: url, max: 5 });
+    d = {
+      query: (s, p) => pool.query(s, p),
+      close: () => pool.end(),
+      tx: async (fn) => {
+        const c = await pool.connect();
+        try {
+          await c.query('begin');
+          const r = await fn(c);
+          await c.query('commit');
+          return r;
+        } catch (e) { await c.query('rollback').catch(() => {}); throw e; } finally { c.release(); }
+      },
+    };
+  } else {
+    if (onVercel()) throw new Error('DATABASE_URL is not set. On Vercel the app needs a hosted Postgres database.');
+    const { PGlite } = await import('@electric-sql/pglite');
+    let dir: string | undefined;
+    if (process.env.PGLITE_DIR !== 'memory') {
+      dir = process.env.PGLITE_DIR || path.join(process.cwd(), '.data', mode());
+      mkdirSync(dir, { recursive: true });
+    }
+    const p = new PGlite(dir);
+    await p.waitReady;
+    d = {
+      // PGlite's extended protocol takes one statement at a time
+      query: async (s, a) => (a ? p.query(s, a) : { rows: (await p.exec(s)).at(-1)?.rows ?? [] }) as any,
+      close: () => p.close(),
+      tx: (fn) => p.transaction((t) => fn({
+        query: async (s, a) => (a ? t.query(s, a) : { rows: (await t.exec(s)).at(-1)?.rows ?? [] }) as any,
+      })) as any,
+    };
+  }
+  await d.tx(async (t) => {
+    await t.query('select pg_advisory_xact_lock(740011)');
+    await t.query(SCHEMA);
+    await t.query(`insert into meta(key, value) values ('mode', $1) on conflict do nothing`, [JSON.stringify(mode())]);
+    const made = (await t.query(`select value from meta where key='mode'`, [])).rows[0].value;
+    if (made !== mode()) {
+      throw new Error(`This database was created in ${made} mode but APP_MODE is ${mode()}. Use a separate DATABASE_URL for each.`);
+    }
+    await t.query(SEED);
+  });
+  return d;
+}
+
+const SEED = `
+insert into preferences(key, category, rule, state, origin, value) values
+ ('specific_opening','Opening','Open with a specific observation about the company, never a generic line.','active','brief','{}'),
+ ('late_pitch','Pitch placement','Do not mention Sprinto until after the business challenge is set up.','active','brief','{}'),
+ ('short_cta','Call to action','Keep the closing ask to one short question.','active','brief','{"max_words": 14}')
+on conflict (key) do nothing;`;
+
+function driver() {
+  if (!g.__gops) {
+    g.__gops = open();
+    g.__gops.catch(() => { g.__gops = undefined; });
+  }
+  return g.__gops;
+}
+
+export async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  const r = current.getStore() ?? (await driver());
+  return (await r.query(sql, params)).rows as T[];
+}
+export async function one<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+  return (await q<T>(sql, params))[0];
+}
+/** Run fn in a transaction. Every q() inside it, at any depth, uses that transaction. */
+export async function tx<T>(fn: () => Promise<T>): Promise<T> {
+  if (current.getStore()) return fn();
+  return (await driver()).tx((r) => current.run(r, fn));
+}
+export async function closeDb() { const d = await g.__gops; g.__gops = undefined; await d?.close(); }
+export const j = (v: unknown) => JSON.stringify(v ?? null);
+
+export async function getMeta<T>(key: string): Promise<T | undefined> {
+  return (await one<{ value: T }>('select value from meta where key=$1', [key]))?.value;
+}
+export async function setMeta(key: string, value: unknown) {
+  await q('insert into meta(key,value) values($1,$2) on conflict(key) do update set value=excluded.value', [key, j(value)]);
+}
