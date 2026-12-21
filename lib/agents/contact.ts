@@ -2,7 +2,7 @@
 import { isDemo, keys, NotConnected } from '../config';
 import { readPerson, type Doc } from '../ai';
 import { getPage } from '../connectors/http';
-import { search } from '../connectors/sources';
+import { search, searchOrNone } from '../connectors/sources';
 import { norm, quoteIn } from '../rules/domain';
 import { j, one, q, tx } from '../db';
 import { hunterFind, hunterPeople } from '../connectors/hunter';
@@ -85,7 +85,7 @@ export async function researchPerson(companyId: number): Promise<string> {
   const add = (source: string, url: string, text: string, basis: Doc['basis']) => { if (text.trim()) docs.push({ id: docs.length + 1, source, url, text: text.slice(0, 5000), basis }); };
   if (isDemo()) for (const d of demoPress(p.name)) add('Public page', d.url, d.text, 'page');
   else if (keys.serper()) {
-    const hits = (await search(`"${p.name}" "${c.name}" (interview OR podcast OR talk OR blog OR announced) -site:linkedin.com`, 6))
+    const hits = (await searchOrNone(`"${p.name}" "${c.name}" (interview OR podcast OR talk OR blog OR announced) -site:linkedin.com`, 6))
       .filter((h) => !/linkedin\.com/i.test(h.link) && norm(h.title + ' ' + h.snippet).includes(norm(p.name.split(' ').at(-1)!)));
     for (const h of hits.slice(0, 4)) {
       add('Search result', h.link, `${h.title}\n${h.snippet}`, 'snippet');

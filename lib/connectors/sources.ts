@@ -39,6 +39,10 @@ export async function search(query: string, num = 8): Promise<Hit[]> {
   });
   return (r.organic ?? []).map((h: any) => ({ title: String(h.title ?? ''), link: String(h.link ?? ''), snippet: String(h.snippet ?? ''), date: h.date }));
 }
+/** Search that never stops a step: a refused key or an outage just means no extra results this time. */
+export async function searchOrNone(query: string, num = 8): Promise<Hit[]> {
+  try { return await search(query, num); } catch (e: any) { console.warn(`Web search skipped: ${String(e?.message ?? e).slice(0, 160)}`); return []; }
+}
 export async function dealroom(): Promise<Item[]> {
   const hits = await search('site:dealroom.co "Series A" OR "Series B" OR "Series C" B2B SaaS company funding', 10);
   return hits.map((h) => ({ source: 'Dealroom', title: h.title, url: h.link, text: h.snippet, published: null }));

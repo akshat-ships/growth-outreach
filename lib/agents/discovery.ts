@@ -3,7 +3,7 @@ import { isDemo, keys } from '../config';
 import { j, one, q, tx } from '../db';
 import { settings } from '../settings';
 import { classifySite, extractNews } from '../ai';
-import { dealroom, googleNews, search, techCrunch, type Item } from '../connectors/sources';
+import { dealroom, googleNews, search, searchOrNone, techCrunch, type Item } from '../connectors/sources';
 import { getPage } from '../connectors/http';
 import { demoDomain, demoItems, demoName, demoPage } from '../demo/data';
 import { normName, toDomain } from '../rules/domain';
@@ -96,7 +96,7 @@ async function resolveSite(f: Found): Promise<{ domain: string; text: string } |
   const n = normName(f.name), tries: string[] = [];
   const tc = f.items.find((i) => i.source === 'TechCrunch');
   if (tc) try { tries.push(...(await getPage(tc.url)).links.filter((l) => normName(l.text) === n && !/techcrunch|linkedin|crunchbase|twitter|x\.com/.test(l.href)).map((l) => l.href)); } catch { /* fall through to search */ }
-  if (keys.serper()) tries.push(...(await search(`${f.name} official website ${f.category ?? 'software'}`, 6)).map((h) => h.link).filter((l) => normName(toDomain(l)?.split('.')[0] ?? '').includes(n)));
+  if (keys.serper()) tries.push(...(await searchOrNone(`${f.name} official website ${f.category ?? 'software'}`, 6)).map((h) => h.link).filter((l) => normName(toDomain(l)?.split('.')[0] ?? '').includes(n)));
   for (const t of [...new Set(tries.map(toDomain))].slice(0, 3)) {
     if (!t) continue;
     try { const p = await getPage(`https://${t}`); if (normName(p.text.slice(0, 5000)).includes(n)) return { domain: toDomain(p.url) ?? t, text: p.text }; } catch { /* try the next one */ }

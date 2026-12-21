@@ -58,7 +58,17 @@ export const researchSites = async (f: FormData) => run(async () => {
   return `Researching ${ok.length} ${ok.length === 1 ? 'company' : 'companies'}${bad ? `. ${bad} entries were not websites` : ''}${how}`;
 });
 export const rerun = async (f: FormData) => run(async () => { requireScraper(); const id = num(f, 'company'); await enqueue('company.research', { companyId: id }, { companyId: id }); return `Research queued again${await wakeScraper()}`; });
-export const retryTasks = async (f: FormData) => run(async () => { const n = await retry(f.get('task') ? [num(f, 'task')] : 'blocked'); return `Retried ${n}${await wakeScraper()}`; });
+export const retryTasks = async (f: FormData) => run(async () => {
+  const n = await retry(f.get('task') ? [num(f, 'task')] : 'blocked');
+  // The card goes; if the step fails again, a fresh card says so.
+  if (f.get('review')) await q(`update reviews set resolved_at=now(), resolution='Retried' where id=$1 and resolved_at is null`, [num(f, 'review')]);
+  return n ? `Trying again${await wakeScraper()}` : 'Already done or retried';
+});
+/** Clears any card, including ones that belong to no company. */
+export const dismissReview = async (f: FormData) => run(async () => {
+  const r = await one(`update reviews set resolved_at=now(), resolution='Dismissed' where id=$1 and resolved_at is null returning id`, [num(f, 'review')]);
+  return r ? 'Dismissed' : 'Already cleared';
+});
 export const addEvidence = async (f: FormData) => run(async () => {
   const signal = str(f, 'signal'), url = str(f, 'url', 1000), claim = str(f, 'claim', 300);
   if (!(SIGNALS as readonly string[]).includes(signal) || !claim) throw new Permanent('Choose a signal and say what you found');
@@ -113,7 +123,6 @@ export const decide = async (f: FormData) => run(async () => {
       return offerTimes(id);
     case 'declined': await stopContact(id, 'You closed it', 'You', 'person'); return 'Closed. No more emails will be sent';
     case 'close': await stopContact(id, 'You closed it after no answer', 'You', 'person'); return 'Closed';
-    case 'dismiss': await q(`update reviews set resolved_at=now(), resolution='Dismissed' where id=$1`, [num(f, 'review')]); return 'Dismissed';
     default: throw new Permanent('Unknown choice');
   }
 });

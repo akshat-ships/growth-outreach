@@ -53,6 +53,9 @@ async function execute(t: Task) {
     if (!h) throw new Permanent(`Unknown task ${t.type}`);
     const result = await h.run(t.payload, t);
     await q(`update tasks set status='done', finished_at=now(), result=$2, error=null where id=$1`, [t.id, result ?? null]);
+    // A step that now works makes its older failure cards out of date.
+    await q(`update reviews set resolved_at=now(), resolution='Worked on a later try' where resolved_at is null
+      and coalesce(company_id,0) = coalesce($1::int,0) and (kind = $2 or (kind like 'connect:%' and payload->>'taskType' = $3))`, [t.company_id ?? null, `failed:${t.type}`, t.type]);
   } catch (e: any) {
     const msg = String(e?.message ?? e).slice(0, 500);
     const blocked = e instanceof NotConnected, final = blocked || e instanceof Permanent || t.attempts >= MAX_ATTEMPTS;
@@ -66,7 +69,7 @@ async function execute(t: Task) {
     await log(h?.agent ?? 'Orchestrator', `Stopped: ${msg}`, { companyId: t.company_id ?? undefined, runId: t.run_id });
     await review(blocked ? `connect:${(e as NotConnected).service}` : `failed:${t.type}`,
       blocked ? `Connect ${(e as NotConnected).service} to continue` : `${h?.agent ?? 'A step'} could not finish`, msg,
-      { companyId: blocked ? undefined : t.company_id ?? undefined, payload: { taskId: t.id } });
+      { companyId: blocked ? undefined : t.company_id ?? undefined, payload: { taskId: t.id, taskType: t.type } });
   }
 }
 

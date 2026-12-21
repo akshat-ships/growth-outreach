@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { AlertTriangle, ArrowUpRight, Ban, CalendarPlus, CheckCircle2, MessageSquareReply, Plug, RotateCcw } from 'lucide-react';
-import { confirmSent, decide, retryTasks } from '@/app/actions';
+import { confirmSent, decide, dismissReview, retryTasks } from '@/app/actions';
 import { Button } from '@/components/ui/button';
 import { Submit } from './client';
 import { When } from './bits';
@@ -16,16 +16,16 @@ export function Escalation({ r, here }: { r: ReviewRow; here?: boolean }) {
   const ids = <><input type="hidden" name="company" value={r.company_id ?? ''} /><input type="hidden" name="review" value={r.id} /><input type="hidden" name="message" value={r.message_id ?? ''} /></>;
   const open = (label: string, hash = '') => !here && r.company_id ? <Button asChild variant="outline" size="sm"><Link href={`/companies/${r.company_id}${hash}`}>{label}<ArrowUpRight /></Link></Button> : null;
   const D = ({ v, children, variant = 'outline' as const }: { v: string; children: React.ReactNode; variant?: 'outline' | 'default' | 'destructive' | 'success' }) => <Submit name="do" value={v} size="sm" variant={variant}>{children}</Submit>;
-  const dismiss = <form action={decide}>{ids}<Submit name="do" value="dismiss" size="sm" variant="ghost">Dismiss</Submit></form>;
+  const dismiss = <form action={dismissReview}><input type="hidden" name="review" value={r.id} /><Submit size="sm" variant="ghost">Dismiss</Submit></form>;
   let act: React.ReactNode;
   const k = r.kind.startsWith('failed') ? 'failed' : r.kind;
   if (k === 'qualification') act = <form action={decide} className="flex flex-wrap gap-2">{ids}<D v="qualify" variant="default"><CheckCircle2 />Approve as a fit</D><D v="not_fit">Not a fit</D>{open('See the evidence')}</form>;
-  else if (['question', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <form action={decide} className="flex flex-wrap gap-2">{ids}<D v="interested" variant="success"><CalendarPlus />Interested: offer times</D><D v="declined"><Ban />Close the lead</D>{open('Write a reply', '?tab=conversation')}{dismiss}</form>;
-  else if (k === 'no_response') act = <form action={decide} className="flex flex-wrap gap-2">{ids}<D v="close">Close it</D>{open('Choose another contact', '?tab=contact')}{dismiss}</form>;
+  else if (['question', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<D v="interested" variant="success"><CalendarPlus />Interested: offer times</D><D v="declined"><Ban />Close the lead</D></form>{open('Write a reply', '?tab=conversation')}{dismiss}</div>;
+  else if (k === 'no_response') act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<D v="close">Close it</D></form>{open('Choose another contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'contact') act = <div className="flex flex-wrap gap-2">{open('Choose a contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'send_unknown') act = <div className="flex flex-wrap gap-2"><form action={confirmSent}>{ids}<Submit name="went" value="yes" size="sm" variant="outline">It was sent</Submit></form><form action={confirmSent}>{ids}<Submit name="went" value="no" size="sm" variant="outline">It was not sent</Submit></form></div>;
-  else if (k.startsWith('connect:')) act = <div className="flex flex-wrap gap-2"><Button asChild size="sm" variant="outline"><Link href="/settings"><Plug />Open settings</Link></Button><form action={retryTasks}><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form></div>;
-  else act = <div className="flex flex-wrap gap-2">{open('Open')}{r.payload?.taskId && <form action={retryTasks}><input type="hidden" name="task" value={r.payload.taskId} /><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form>}{dismiss}</div>;
+  else if (k.startsWith('connect:')) act = <div className="flex flex-wrap gap-2"><Button asChild size="sm" variant="outline"><Link href="/settings"><Plug />Open settings</Link></Button><form action={retryTasks}><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form>{dismiss}</div>;
+  else act = <div className="flex flex-wrap gap-2">{open('Open')}{r.payload?.taskId && <form action={retryTasks}><input type="hidden" name="task" value={r.payload.taskId} /><input type="hidden" name="review" value={r.id} /><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form>}{dismiss}</div>;
   return <li className="grid gap-2 px-4 py-3.5">
     <div className="flex items-start gap-2.5">
       {k === 'qualification' ? <MessageSquareReply className="mt-0.5 size-4 shrink-0 text-primary" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />}

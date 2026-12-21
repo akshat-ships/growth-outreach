@@ -7,7 +7,7 @@ import { isDemo, keys } from '../config';
 import { j, one, q, tx } from '../db';
 import { classifySite, readCompany, type CompanyRead, type Doc } from '../ai';
 import { getPage, type Page } from '../connectors/http';
-import { greenhouse, search } from '../connectors/sources';
+import { greenhouse, search, searchOrNone } from '../connectors/sources';
 import { demoG2, demoJobs, demoPage } from '../demo/data';
 import { norm, normName, quoteIn } from '../rules/domain';
 import { stage1, stageInText } from '../rules/stage1';
@@ -161,7 +161,7 @@ async function describe(c: Company, home: Page): Promise<Company> {
   const s = await classifySite(c.name, home.text), ok = s.b2b_software === 'unclear' ? null : s.b2b_software === 'yes';
   let stage = c.stage;
   if (!stage && !isDemo() && keys.serper()) {
-    const h = (await search(`"${c.name}" ${c.domain} raises Series funding round`, 6)).find((x) => normName(x.title + x.snippet).includes(normName(c.name)) && /^Series/.test(stageInText(x.title) ?? ''));
+    const h = (await searchOrNone(`"${c.name}" ${c.domain} raises Series funding round`, 6)).find((x) => normName(x.title + x.snippet).includes(normName(c.name)) && /^Series/.test(stageInText(x.title) ?? ''));
     if (h) { stage = stageInText(h.title); await q(`insert into company_sources(company_id,source,title,url,snippet,published_at) values($1,'Web search',$2,$3,$4,$5) on conflict do nothing`, [c.id, h.title, h.link, h.snippet, h.date && !isNaN(+new Date(h.date)) ? new Date(h.date) : null]); }
   }
   const s1 = c.stage1?.outcome === 'pass' ? c.stage1 : { ...stage1(stage, ok, s.category), reason: c.stage1?.reason ?? '' };
