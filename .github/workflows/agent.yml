@@ -26,4 +26,5 @@ jobs:
           if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then echo "::error::Set the APP_URL variable and CRON_SECRET secret"; exit 1; fi
           code=$(curl -s -o /tmp/out -w '%{http_code}' -m 300 -H "Authorization: Bearer $CRON_SECRET" "$APP_URL/api/cron/tick")
           echo "Answered $code"
+          [ "$code" = "200" ] || { echo "App said:"; head -c 600 /tmp/out; echo; }
           [ "$code" = "200" ] || { echo "::error::The app answered $code"; exit 1; }
