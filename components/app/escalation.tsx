@@ -4,6 +4,7 @@ import { confirmSent, decide, dismissReview, retryTasks } from '@/app/actions';
 import { Button } from '@/components/ui/button';
 import { Submit } from './client';
 import { When } from './bits';
+import { fmtSlot } from '@/lib/rules/slots';
 
 export type ReviewRow = { id: number; company_id: number | null; message_id: number | null; kind: string; title: string; detail: string; payload: any; created_at: Date };
 const KIND: Record<string, string> = {
@@ -20,11 +21,12 @@ export function Escalation({ r, here }: { r: ReviewRow; here?: boolean }) {
   let act: React.ReactNode;
   const k = r.kind.startsWith('failed') ? 'failed' : r.kind;
   if (k === 'qualification') act = <form action={decide} className="flex flex-wrap gap-2">{ids}<D v="qualify" variant="default"><CheckCircle2 />Approve as a fit</D><D v="not_fit">Not a fit</D>{open('See the evidence')}</form>;
-  else if (['question', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<D v="interested" variant="success"><CalendarPlus />Interested: offer times</D><D v="declined"><Ban />Close the lead</D></form>{open('Write a reply', '?tab=conversation')}{dismiss}</div>;
+  else if (['question', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}{r.payload?.time && <><input type="hidden" name="time" value={r.payload.time} /><D v="book" variant="success"><CalendarPlus />Book {fmtSlot(r.payload.time).split(' (')[0]}</D></>}<D v="interested" variant={r.payload?.time ? 'outline' : 'success'}><CalendarPlus />Offer new times</D><D v="declined"><Ban />Close the lead</D></form>{open('Write a reply', '?tab=conversation')}{dismiss}</div>;
   else if (k === 'no_response') act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<D v="close">Close it</D></form>{open('Choose another contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'contact') act = <div className="flex flex-wrap gap-2">{open('Choose a contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'send_unknown') act = <div className="flex flex-wrap gap-2"><form action={confirmSent}>{ids}<Submit name="went" value="yes" size="sm" variant="outline">It was sent</Submit></form><form action={confirmSent}>{ids}<Submit name="went" value="no" size="sm" variant="outline">It was not sent</Submit></form></div>;
   else if (k.startsWith('connect:')) act = <div className="flex flex-wrap gap-2"><Button asChild size="sm" variant="outline"><Link href="/settings"><Plug />Open settings</Link></Button><form action={retryTasks}><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form>{dismiss}</div>;
+  else if (k === 'failed' && r.payload?.time) act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<input type="hidden" name="time" value={r.payload.time} /><D v="book" variant="success"><CalendarPlus />Try booking {fmtSlot(r.payload.time).split(' (')[0]} again</D><D v="interested">Offer new times</D></form>{dismiss}</div>;
   else act = <div className="flex flex-wrap gap-2">{open('Open')}{r.payload?.taskId && <form action={retryTasks}><input type="hidden" name="task" value={r.payload.taskId} /><input type="hidden" name="review" value={r.id} /><Submit size="sm" variant="outline"><RotateCcw />Try again</Submit></form>}{dismiss}</div>;
   return <li className="grid gap-2 px-4 py-3.5">
     <div className="flex items-start gap-2.5">

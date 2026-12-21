@@ -12,7 +12,7 @@ import { drain, retry, startRun, wakeScraper } from '@/lib/orchestrator';
 import { approve, draftReply, markSent, reject, stopContact } from '@/lib/agents/outreach';
 import { addContactByHand, choose } from '@/lib/agents/contact';
 import { addManualEvidence } from '@/lib/agents/research';
-import { offerTimes, receive } from '@/lib/agents/agent';
+import { getState, offerTimes, receive, settleTime } from '@/lib/agents/agent';
 import { overrule } from '@/lib/agents/qualification';
 import { company, enqueue, log, resolveReviews, setStatus, thread } from '@/lib/agents/memory';
 import { disconnectGoogle } from '@/lib/connectors/google';
@@ -121,6 +121,15 @@ export const decide = async (f: FormData) => run(async () => {
       if (c.status === 'rejected') await setStatus(id, 'interested', 'You reopened it', 'You', 'person');
       await resolveReviews(id, null, 'Read as interested');
       return offerTimes(id);
+    case 'book': {
+      const start = new Date(str(f, 'time', 40));
+      if (isNaN(+start)) throw new Permanent('That time could not be read');
+      await q('update companies set suppressed=false where id=$1', [id]);
+      const r = await settleTime(id, start, await getState(id), 0);
+      if (r.human) return `!${r.summary}`;
+      await resolveReviews(id, null, r.summary);
+      return r.summary.startsWith('Booked') ? `${c.name}: ${r.summary} Confirmation sent.` : `${c.name}: that time is taken, so the nearest open times were sent`;
+    }
     case 'declined': await stopContact(id, 'You closed it', 'You', 'person'); return 'Closed. No more emails will be sent';
     case 'close': await stopContact(id, 'You closed it after no answer', 'You', 'person'); return 'Closed';
     default: throw new Permanent('Unknown choice');

@@ -168,6 +168,12 @@ export async function handleReply(messageId: number): Promise<string> {
   if (c.status === 'replied' && ['interested', 'accepts_time', 'suggests_time', 'declines_times'].includes(read.intent)) await setStatus(id, 'interested', read.summary, 'Reply management');
 
   const requested = read.intent === 'accepts_time' ? st.times_proposed[(read.slot ?? 0) - 1] ?? null : read.intent === 'suggests_time' ? read.time : null;
+  // A time they accepted or proposed is booked by code, not by the model choosing tools: it must be right every time.
+  if (requested && ['accepts_time', 'suggests_time'].includes(read.intent)) {
+    const settled = await settleTime(id, new Date(requested), st, m.id);
+    actions.push(...settled.actions);
+    if (settled.done) return finish(settled.summary, settled.human);
+  }
   const obs: Obs[] = [];
   let sent = false, lastTimes: Date[] = [], lastCheck: { start: string; free: boolean } | null = null, bookedNow: { when: string; meet: string | null } | null = null, invalid = 0, ended: string | null = null;
   const evidence = (await q(`select claim, quote from evidence where company_id=$1 order by strength desc limit 5`, [id])).map((e) => `${e.claim} ("${e.quote}")`);
@@ -254,11 +260,51 @@ export async function handleReply(messageId: number): Promise<string> {
   // Safety net: a booked call is always confirmed, and a turn never ends without either a reply or a person.
   if (bookedNow && !sent) { await agentSend(id, 'confirm', `You're booked for ${bookedNow.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`, { safety: true }); sent = true; }
   if (!sent && !ended?.startsWith('Handed') && !ended?.startsWith('Closed')) {
-    await escalate(id, 'ambiguous', `The agent did not answer ${c.name}`, `${read.summary} It ended its turn without replying, so this is yours.`);
+    await escalate(id, 'ambiguous', `The agent did not answer ${c.name}`, `${read.summary} It ended its turn without replying, so this is yours.`, requested ? { time: requested } : undefined);
     return finish('Handed to you: the agent could not settle on a reply.', true);
   }
   if (!st.crm_logged || !actions.includes('update_crm')) await enqueue('crm.sync', { companyId: id }, { companyId: id });
   return finish(ended?.startsWith('Handed') ? 'Handed to you.' : bookedNow ? `Booked for ${bookedNow.when}.` : 'Replied.', !!ended?.startsWith('Handed'));
+}
+
+const confirmText = (b: { when: string; meet: string | null }) =>
+  `You're booked for ${b.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`;
+
+/**
+ * They named a time: check it, and either book it and confirm, or offer the nearest open times.
+ * Returns done=false only when the time can't be used at all, so the model takes the turn.
+ */
+export async function settleTime(id: number, start: Date, st: State, turn: number): Promise<{ done: boolean; summary: string; human: boolean; actions: string[] }> {
+  const actions: string[] = [], c = await company(id);
+  if (isNaN(+start)) return { done: false, summary: '', human: false, actions };
+  try {
+    const cal = await withRetry('check_calendar', () => calendar(id));
+    actions.push('check_calendar');
+    await setState(id, { calendar_checked: true });
+    const tooFar = +start > Date.now() + 30 * 864e5, problem = tooFar ? null : checkSlot(start, cal);
+    if (!tooFar && !problem) {
+      const b = await book(id, start);
+      actions.push('book_meeting', 'send_email', 'update_crm');
+      await setState(id, { meeting_status: 'confirmed', times_proposed: [] });
+      await agentSend(id, 'confirm', confirmText(b), { tool: 'code', turn });
+      await setState(id, { agent_emails: st.agent_emails + 1, last_action: 'confirm', crm_logged: true });
+      await enqueue('crm.sync', { companyId: id }, { companyId: id });
+      return { done: true, summary: `Booked for ${b.when}.`, human: false, actions };
+    }
+    const used = new Set([...st.times_proposed, ...st.times_rejected].map((x) => +new Date(x)));
+    const times = findSlots({ ...cal, count: cal.count + used.size, near: tooFar ? undefined : start }).filter((x) => !used.has(+x)).slice(0, cal.count);
+    if (!times.length) { await escalate(id, 'stalled', `No open times for ${c.name}`, `They asked for ${fmtSlot(start)}, which doesn't work, and the calendar has no open 30-minute times in the next 30 days.`); return { done: true, summary: 'Handed to you: no open times.', human: true, actions }; }
+    const why = tooFar ? 'is further out than I can book right now' : `doesn't work on my side (${PROBLEM[problem!]})`;
+    actions.push('find_open_times', 'send_email');
+    await setState(id, { times_proposed: times.map((x) => x.toISOString()), times_rejected: [...st.times_rejected, start.toISOString()] });
+    await agentSend(id, 'slots', `${fmtSlot(start).split(' (')[0]} ${why}.\n\nHere are the nearest open times for a 30-minute call:\n\n${times.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work?`, { tool: 'code', turn });
+    await setState(id, { agent_emails: st.agent_emails + 1, last_action: 'slots' });
+    return { done: true, summary: 'That time was taken. Offered the nearest open times.', human: false, actions };
+  } catch (e: any) {
+    await mistake(id, 'failed_step', `Booking failed for ${c.name}`, e.message);
+    await escalate(id, 'failed', `Booking failed for ${c.name}`, `${e.message}. ${RETRY.book_meeting?.permanent ?? ''}`, { time: start.toISOString() });
+    return { done: true, summary: 'Stopped: booking failed, handed to you.', human: true, actions };
+  }
 }
 
 /** Book, or move, the call. Rules are checked again here, then by the database itself. */

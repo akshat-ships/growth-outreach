@@ -173,10 +173,10 @@ async function unknown(m: Message, why: string) {
   return 'Send not confirmed, waiting for a person';
 }
 
-export async function escalate(companyId: number, kind: string, title: string, detail: string) {
+export async function escalate(companyId: number, kind: string, title: string, detail: string, payload?: Record<string, unknown>) {
   const c = await company(companyId);
   if (!['rejected', 'not_a_fit', 'needs_review'].includes(c.status)) await setStatus(companyId, 'needs_review', title, 'Reply management');
-  await review(kind, title, detail, { companyId });
+  await review(kind, title, detail, { companyId, payload });
   await q(`insert into agent_state(company_id, escalated) values($1,$2) on conflict(company_id) do update set escalated=$2, updated_at=now()`, [companyId, title]);
   await mistake(companyId, 'escalation', title, detail);
 }
