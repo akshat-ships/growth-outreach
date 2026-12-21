@@ -1,0 +1,29 @@
+name: Agent
+
+# Wakes the app on Vercel so it reads replies, follows up and books calls while nobody has it open.
+# Vercel's free plan only runs its own cron once a day, so GitHub does the regular knocking.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: agent
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wake the agent
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then echo "::error::Set the APP_URL variable and CRON_SECRET secret"; exit 1; fi
+          code=$(curl -s -o /tmp/out -w '%{http_code}' -m 300 -H "Authorization: Bearer $CRON_SECRET" "$APP_URL/api/cron/tick")
+          echo "Answered $code"
+          [ "$code" = "200" ] || { echo "::error::The app answered $code"; exit 1; }

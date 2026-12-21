@@ -41,9 +41,10 @@ jobs:
           APP_MODE: live
           START: ${{ github.event_name == 'schedule' && 'schedule' || (inputs.discover && 'manual' || '') }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          AI_MIN_GAP_MS: ${{ vars.AI_MIN_GAP_MS }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           HUNTER_API_KEY: ${{ secrets.HUNTER_API_KEY }}
