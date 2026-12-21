@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { SCHEMA } from './schema';
+import { SCHEMA, VERSION } from './schema';
 import { mode, onVercel } from './config';
 
 type Runner = { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> };
@@ -38,7 +38,8 @@ async function open(): Promise<Driver> {
       dir = process.env.PGLITE_DIR || path.join(process.cwd(), '.data', mode());
       mkdirSync(dir, { recursive: true });
     }
-    const p = new PGlite(dir);
+    const { vector } = await import('@electric-sql/pglite-pgvector');
+    const p = new PGlite({ ...(dir ? { dataDir: dir } : {}), extensions: { vector } });
     await p.waitReady;
     d = {
       // PGlite's extended protocol takes one statement at a time
@@ -51,7 +52,15 @@ async function open(): Promise<Driver> {
   }
   await d.tx(async (t) => {
     await t.query('select pg_advisory_xact_lock(740011)');
+    await t.query('create table if not exists meta (key text primary key, value jsonb not null)');
+    const v = (await t.query(`select value from meta where key='schema'`, [])).rows[0]?.value;
+    if (v !== undefined && v !== VERSION) {
+      if (mode() === 'live') throw new Error(`The database was made by an older version (${v}). Reset it, or ask for a migration.`);
+      await t.query('drop schema public cascade; create schema public'); // demo data is disposable
+      await t.query('create table meta (key text primary key, value jsonb not null)');
+    }
     await t.query(SCHEMA);
+    await t.query(`insert into meta(key, value) values ('schema', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(VERSION)]);
     await t.query(`insert into meta(key, value) values ('mode', $1) on conflict do nothing`, [JSON.stringify(mode())]);
     const made = (await t.query(`select value from meta where key='mode'`, [])).rows[0].value;
     if (made !== mode()) {
@@ -63,11 +72,12 @@ async function open(): Promise<Driver> {
 }
 
 const SEED = `
-insert into preferences(key, category, rule, state, origin, value) values
- ('specific_opening','Opening','Open with a specific observation about the company, never a generic line.','active','brief','{}'),
- ('late_pitch','Pitch placement','Do not mention Sprinto until after the business challenge is set up.','active','brief','{}'),
- ('short_cta','Call to action','Keep the closing ask to one short question.','active','brief','{"max_words": 14}')
-on conflict (key) do nothing;`;
+insert into rules(kind, text, origin) values
+ ('instruction','Open with a specific observation about their company, never a generic line.','brief'),
+ ('instruction','Do not mention Sprinto until the business challenge is set up.','brief'),
+ ('instruction','End with one short question, 14 words or fewer.','brief'),
+ ('instruction','Never state prices, discounts, guarantees, customer names or results that are not in the approved product facts.','brief')
+on conflict (kind, text) do nothing;`;
 
 function driver() {
   if (!g.__gops) {

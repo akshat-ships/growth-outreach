@@ -15,7 +15,7 @@ export function parts(body: string): Parts {
   return { greeting, paras: p, cta };
 }
 export const words = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
-export const sentences = (s: string) => s.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g)?.map((x) => x.trim()) ?? [];
+export const sentences = (s: string) => s.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]+["'”’)]*(?=\s|$)|[^.!?]+$/g)?.map((x) => x.trim()) ?? [];
 
 const GENERIC = /\b(hope (this|you)|i came across|i noticed your company|reaching out|quick question|congrat\w*|love what|impressive|in today's|my name is|touching base|i wanted to)\b/i;
 export const isGeneric = (s: string) => GENERIC.test(s);

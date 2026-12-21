@@ -12,7 +12,7 @@ import { istDay } from '../lib/rules/slots';
 const BUDGET = 25 * 60_000;
 
 async function main() {
-  const missing = [!process.env.DATABASE_URL && 'DATABASE_URL', !keys.anthropic() && !(keys.openai() && keys.openaiModel()) && 'ANTHROPIC_API_KEY (or OPENAI_API_KEY with the OPENAI_MODEL variable)'].filter(Boolean);
+  const missing = [!process.env.DATABASE_URL && 'DATABASE_URL', !keys.aiKey() && 'AI_API_KEY'].filter(Boolean);
   if (missing.length) throw new Error(`Add these under Settings > Secrets and variables > Actions: ${missing.join(', ')}`);
   if (isDemo()) throw new Error('The scraper only runs with APP_MODE=live');
   if (!keys.serper()) console.log('::warning::SERPER_API_KEY is not set, so Dealroom, G2, Indeed and Wellfound are skipped');

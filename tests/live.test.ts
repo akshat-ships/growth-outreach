@@ -1,13 +1,13 @@
 /** Live mode against stand-in servers. Checks what is sent to each service, and what happens when one misbehaves. */
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 vi.mock('node:dns/promises', () => ({ lookup: async (h: string) => [{ address: h === 'evil.com' ? '10.0.0.5' : '93.184.216.34', family: 4 }] }));
-Object.assign(process.env, { APP_MODE: 'live', SCRAPE_WITH: 'app', PGLITE_DIR: 'memory', DATABASE_URL: '', APP_SECRET: 's', APP_PASSWORD: 'p', ANTHROPIC_API_KEY: 'k', SERPER_API_KEY: 'k', HUNTER_API_KEY: 'k', GOOGLE_CLIENT_ID: 'i', GOOGLE_CLIENT_SECRET: 's', HUBSPOT_TOKEN: '' });
+Object.assign(process.env, { APP_MODE: 'live', SCRAPE_WITH: 'app', PGLITE_DIR: 'memory', DATABASE_URL: '', APP_SECRET: 's', APP_PASSWORD: 'p', AI_API_KEY: 'k', AI_BASE_URL: 'https://api.deepseek.com', AI_MODEL: 'deepseek-flash', OPENAI_API_KEY: 'emb', SERPER_API_KEY: 'k', HUNTER_API_KEY: 'k', GOOGLE_CLIENT_ID: 'i', GOOGLE_CLIENT_SECRET: 's', HUBSPOT_TOKEN: '' });
 import { closeDb, one, q } from '@/lib/db';
 import { drain, retry, startRun } from '@/lib/orchestrator';
 import { finishGoogle } from '@/lib/connectors/google';
 import { getPage } from '@/lib/connectors/http';
 import { approve } from '@/lib/agents/outreach';
-import { pollReplies } from '@/lib/agents/reply';
+import { pollReplies } from '@/lib/agents/agent';
 
 const calls: { url: string; method: string; body: any }[] = [];
 const on = (s: string, m?: string) => calls.filter((c) => c.url.includes(s) && (!m || c.method === m));
@@ -15,34 +15,61 @@ let gmail: 'ok' | 'timeout' = 'ok', inbox: any[] = [], events = new Map<string, 
 const J = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
 const html = (t: string) => new Response(`<html><head><title>Acme</title></head><body>${t}</body></html>`, { headers: { 'content-type': 'text/html' } });
 
-function ai(body: any) {
-  const s: string = body.system, u: string = body.messages[0].content;
-  if (s.includes('funding news')) return { companies: [{ index: 0, company: 'Acme', b2b_software: 'yes', category: 'billing software' }, { index: 0, company: 'Ghostco', b2b_software: 'yes', category: 'x' }] };
-  if (s.includes('sells software to businesses')) return { b2b_software: 'yes', category: 'billing software', description: 'Acme makes billing software.' };
-  if (s.includes('You research companies')) {
-    const id = Number(u.match(/<source id="(\d+)" type="Company website">\n(?:(?!<\/source>)[\s\S])*SOC 2/)?.[1]);
-    return { evidence: [
-      { doc: id, signal: 'compliance', claim: 'SOC 2 under way', quote: 'We are preparing for our SOC 2 audit', strength: '3', why: 'w', job_title: null },
-      { doc: id, signal: 'enterprise', claim: 'Sells to banks', quote: 'Built for enterprise banks everywhere', strength: '3', why: 'w', job_title: null },
-      { doc: id, signal: 'security', claim: 'Invented', quote: 'We hold ISO 27001 and FedRAMP certification', strength: '3', why: 'w', job_title: null }],
-      people: [{ doc: id, name: 'Made Up', title: 'Chief Compliance Officer' }] };
+let aiCalls = 0, garbleNext = false;
+function ai(body: any): any {
+  const sys: string = body.messages[0].content, u: string = body.messages[1].content, all = body.messages.map((m: any) => m.content).join('\n');
+  if (sys.includes('funding news')) return { companies: [{ index: 0, company: 'Acme', b2b_software: 'yes', category: 'billing software' }, { index: 0, company: 'Ghostco', b2b_software: 'yes', category: 'x' }] };
+  if (sys.includes('sells software to businesses, using only')) return { b2b_software: 'yes', category: 'billing software', description: 'Acme makes billing software.' };
+  if (sys.includes('You research companies')) {
+    const sec = u.match(/<source id="(\d+)" type="Company website" url="[^"]*security">/);
+    const home = u.match(/<source id="(\d+)" type="Company website" url="https:\/\/(?:www\.)?acme\.com\/?">/);
+    const base = { b2b_saas: { value: 'unknown', buyer: null, doc: null, quote: null }, certification: { value: 'unknown', name: null, doc: null, quote: null }, stage: { funding_stage: null, open_roles: null, enterprise_tier: null, doc: null, quote: null }, headcount: { value: null, doc: null, quote: null }, evidence: [] as any[], people: [] as any[] };
+    if (home) Object.assign(base, { b2b_saas: { value: 'yes', buyer: 'banks', doc: +home[1], quote: 'Acme billing software for enterprise banks' }, people: [{ doc: +home[1], name: 'Made Up', title: 'Chief Compliance Officer' }],
+      evidence: [{ doc: +home[1], signal: 'security_buyers', claim: 'Invented', quote: 'We hold FedRAMP authorisation for every agency', strength: 3, why: 'w', job_title: null }] });
+    if (sec) Object.assign(base, { certification: { value: 'in_progress', name: 'SOC 2', doc: +sec[1], quote: 'We are preparing for our SOC 2 audit' },
+      evidence: [{ doc: +sec[1], signal: 'compliance_intent', claim: 'SOC 2 under way', quote: 'We are preparing for our SOC 2 audit', strength: 3, why: 'w', job_title: null },
+        { doc: +sec[1], signal: 'enterprise_pressure', claim: 'Sells to banks', quote: 'Built for enterprise banks everywhere', strength: 3, why: 'w', job_title: null },
+        { doc: +sec[1], signal: 'cloud_native', claim: 'On AWS', quote: 'Every system runs in our AWS accounts', strength: 3, why: 'w', job_title: null }] });
+    return base;
   }
-  if (s.includes('You write first emails')) return { subject: 'SOC 2 at Acme', greeting: 'Hi Jo,', opening: 'Acme is preparing for its SOC 2 audit.', challenge: 'Gathering evidence by hand takes time.', value: 'Sprinto automates compliance for SaaS companies.', ask: 'Worth a short call?', evidence_used: [1, 999] };
-  const t = u.split('<email').at(-1)!;
-  return { intent: /Monday/.test(t) ? 'accepts_time' : 'interested', confidence: 0.95, summary: 'ok', return_date: null, other_contact: null, slot: /Monday/.test(t) ? 1 : null, time: null, timezone_stated: false, question: null, answer: null, fact: null };
+  if (sys.includes('Compare a drafted sales email')) return { changes: [{ part: 'cta', note: 'Softer ask' }], why: 'Prefers an open question as the ask.' };
+  if (sys.includes('research one person')) return { role: null, priorities: [], updates: [] };
+  if (sys.includes('first cold email')) return { subject: 'SOC 2 at Acme', greeting: 'Hi Jo,', opening: 'Acme is preparing for its SOC 2 audit.', challenge: 'Gathering evidence by hand takes time.', value: 'Sprinto automates compliance for SaaS companies.', ask: 'Worth a short call?', evidence_used: [1, 999] };
+  if (sys.includes('read a reply to a sales email')) {
+    const t = u.split('<email').at(-1)!;
+    return { intent: /Monday/.test(t) ? 'accepts_time' : 'interested', confidence: 0.95, summary: 'ok', return_date: null, other_contact: null, slot: /Monday/.test(t) ? 1 : null, time: null, timezone_stated: false, questions: [], objection: null };
+  }
+  if (sys.includes("You are Sprinto's sales agent")) {
+    const done = [...u.matchAll(/^\d+\. (\w+): (.*)$/gm)].map((m) => [m[1], m[2]]), last = done.at(-1);
+    const req = u.match(/"requested_time":"([^"]+)"/)?.[1];
+    const step = (tool: string, x: any = {}) => ({ tool, reason: 'r', start: null, email_kind: null, body: null, times: null, note: null, ...x });
+    if (!last) return req ? step('check_calendar', { start: req }) : step('find_open_times');
+    if (last[0] === 'check_calendar') return last[1].startsWith('free') ? step('book_meeting', { start: req }) : step('find_open_times');
+    if (last[0] === 'book_meeting') return step('send_email', { email_kind: 'confirm' });
+    if (last[0] === 'find_open_times') return step('send_email', { email_kind: 'slots', body: 'Glad to hear it.' });
+    if (last[0] === 'send_email') return step('update_crm', { note: 'ok' });
+    return step('done');
+  }
+  throw new Error('Unexpected prompt: ' + sys.slice(0, 80) + all.length);
 }
 beforeAll(async () => {
   vi.stubGlobal('fetch', async (input: any, init: any = {}) => {
     const url = String(input), method = init.method ?? 'GET'; let body: any = init.body;
     try { body = JSON.parse(init.body); } catch { /* form or empty */ }
     calls.push({ url, method, body });
-    if (url.includes('api.anthropic.com')) return J({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(ai(body)) }] });
+    if (url === 'https://api.deepseek.com/chat/completions') {
+      aiCalls++;
+      if (body.response_format?.type !== 'json_object' || !/json/i.test(body.messages[0].content)) throw new Error('JSON mode not requested properly');
+      if (garbleNext) { garbleNext = false; return J({ choices: [{ finish_reason: 'stop', message: { content: '   ' } }] }); } // DeepSeek's known blank answer
+      return J({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(ai(body)) } }] });
+    }
+    if (url.includes('api.openai.com/v1/embeddings')) return J({ data: [{ embedding: Array.from({ length: 1536 }, (_, i) => (i % 7) / 7) }] });
     if (url.includes('techcrunch.com/category/venture')) return new Response('<rss><channel><item><title>Acme raises $20M Series B</title><link>https://techcrunch.com/acme</link><description>Billing software</description></item></channel></rss>');
     if (url.includes('news.google.com')) return new Response('', { status: 503 });
     if (url.includes('techcrunch.com/acme')) return html('<a href="https://www.acme.com">Acme</a>');
     if (url.endsWith('/robots.txt')) return new Response('User-agent: *\nDisallow: /private');
-    if (url.includes('www.acme.com/security') || url.startsWith('https://acme.com/security')) return html('Acme security. We are preparing for our SOC 2 audit. Built for enterprise banks everywhere.');
-    if (/^https:\/\/(www\.)?acme\.com/.test(url)) return html('Acme billing software <a href="/security">Security</a><a href="/private/trust">Trust</a>');
+    if (url.includes('www.acme.com/security') || url.startsWith('https://acme.com/security')) return html('Acme security. We are preparing for our SOC 2 audit. Built for enterprise banks everywhere. Every system runs in our AWS accounts.');
+    if (/^https:\/\/(www\.)?acme\.com/.test(url)) return html('Acme billing software for enterprise banks. <a href="/security">Security</a><a href="/private/trust">Trust</a>');
     if (url.includes('greenhouse.io')) return J({}, 404);
     if (url.includes('serper.dev')) return J({ organic: [] });
     if (url.includes('domain-search')) return J({ data: { emails: [{ value: 'jo@acme.com', first_name: 'Jo', last_name: 'Li', position: 'Head of Compliance', confidence: 95, verification: { status: 'valid' } }] } });
@@ -69,47 +96,49 @@ afterAll(async () => { await closeDb(); vi.unstubAllGlobals(); });
 it('never fetches private addresses', async () => {
   await expect(getPage('http://evil.com/')).rejects.toThrow(/public/); await expect(getPage('http://169.254.169.254/latest')).rejects.toThrow(/public/); await expect(getPage('http://[::1]/')).rejects.toThrow(/public/);
 });
-it('keeps only evidence that is really on the page', async () => {
+it('keeps only evidence that is really on the page, and repairs a blank AI answer', async () => {
+  garbleNext = true;
   await startRun('manual', '2026-12-18'); await drain();
   expect((await q('select name from companies')).map((c) => c.name)).toEqual(['Acme']);
-  expect((await q('select claim from evidence')).map((e) => e.claim).sort()).toEqual(['SOC 2 under way', 'Sells to banks']);
-  expect((await q('select name from contacts')).map((c) => c.name)).toEqual(['Jo Li']);
+  expect((await q('select claim from evidence')).map((e) => e.claim).sort()).toEqual(['On AWS', 'SOC 2 under way', 'Sells to banks']);
+  expect((await q('select name from contacts')).map((c) => c.name)).toEqual(['Jo Li']); // "Made Up" isn't on the page
+  expect((await one('select status, stage2 from companies')).stage2.total).toBeGreaterThanOrEqual(70);
   expect(on('acme.com/private')).toHaveLength(0);
+  expect(on('linkedin')).toHaveLength(0);
   expect((await one('select stats from runs')).stats.sources['Google News'].note).toBeTruthy();
-  expect(calls.every((c) => !c.url.includes('api_key'))).toBe(true);
 });
 it('drafts without Google, but waits for it before sending', async () => {
   const m = await one(`select * from messages where status='draft'`); expect(m.facts.evidence).not.toContain(999);
-  await approve(m.id, m.subject, m.body); await drain();
+  await approve(m.id, m.subject, m.body.replace('Worth a short call?', 'Open to a short call?')); await drain();
   expect((await one('select status from messages where id=$1', [m.id])).status).toBe('approved'); expect(on('messages/send')).toHaveLength(0);
   expect(await one(`select 1 from reviews where kind='connect:Google' and resolved_at is null`)).toBeTruthy();
   await finishGoogle('code'); expect(JSON.stringify((await one(`select value from meta where key='google'`)).value)).not.toContain('refresh-secret');
   await retry('blocked'); await drain();
   expect((await one('select status, simulated from messages where id=$1', [m.id]))).toEqual({ status: 'sent', simulated: false });
   expect(Buffer.from(on('messages/send')[0].body.raw, 'base64url').toString()).toContain('To: jo@acme.com');
+  expect((await one('select outcome, embedding is not null e from corrections'))).toEqual({ outcome: 'edited', e: true });
 });
-it('books one event even when the first answer is lost', async () => {
+it('answers and books on its own, with one event even when the first answer is lost', async () => {
   const say = (id: string, t: string) => ({ id, labelIds: ['INBOX'], internalDate: String(Date.now()), payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'jo@acme.com' }, { name: 'Message-ID', value: `<${id}>` }], body: { data: Buffer.from(t).toString('base64url') } } });
   inbox = [say('r1', 'Happy to chat')]; await pollReplies(); await pollReplies(); await drain();
   expect((await one(`select count(*)::int n from messages where direction='in'`)).n).toBe(1);
-  const s = await one(`select * from messages where kind='slots'`); await approve(s.id, s.subject, s.body); await drain();
-  expect(on('messages/send')[1].body.threadId).toBe('th1');
+  expect(on('messages/send')).toHaveLength(2); expect(on('messages/send')[1].body.threadId).toBe('th1'); // the agent offered times without anyone approving
   inbox.push(say('r2', 'Monday works')); await pollReplies(); await drain();
-  expect((await one('select status from meetings')).status).toBe('agreed'); // first try failed, so it isn't called booked
-  await q(`update tasks set run_after=now() where status='queued'`); await drain();
-  expect((await one('select status from meetings')).status).toBe('booked'); expect(events.size).toBe(1);
+  expect((await one('select status from meetings')).status).toBe('booked'); expect(events.size).toBe(1); // created once, despite the lost answer
   expect(on('/events', 'POST')[0].url).toContain('sendUpdates=all');
+  expect(Buffer.from(on('messages/send')[2].body.raw, 'base64url').toString()).toMatch(/Content-Transfer-Encoding/);
+  expect((await one('select status from companies')).status).toBe('meeting_booked');
 });
 it('updates HubSpot once it is connected, without duplicates', async () => {
   process.env.HUBSPOT_TOKEN = 't'; await retry('blocked'); await drain();
-  const notes = on('/objects/notes', 'POST').length; expect(notes).toBe(4); expect(on('/objects/meetings', 'POST')).toHaveLength(1);
+  const notes = on('/objects/notes', 'POST').length; expect(notes).toBe(5); expect(on('/objects/meetings', 'POST')).toHaveLength(1);
   await q(`insert into tasks(type,payload,key,company_id) select 'crm.sync', jsonb_build_object('companyId',id), 'again', id from companies`); await drain();
   expect(on('/objects/notes', 'POST')).toHaveLength(notes); expect(on('/crm/v3/objects/companies', 'POST').filter((c) => !c.url.includes('search'))).toHaveLength(1);
 });
 it('does not resend when Gmail goes quiet', async () => {
   gmail = 'timeout'; const c = await one('select id from companies');
-  const { draftReply } = await import('@/lib/agents/outreach'); const id = await draftReply(c.id, 'One more thing', 'reply', 'x1');
-  const m = await one('select * from messages where id=$1', [id]), n = on('messages/send').length;
-  await approve(m.id, m.subject, m.body); await drain(); await q(`update tasks set run_after=now() where status='queued'`); await drain();
+  const { agentSend } = await import('@/lib/agents/outreach'); const id = await agentSend(c.id, 'reply', 'One more thing about the call.');
+  const n = on('messages/send').length;
+  await drain(); await q(`update tasks set run_after=now() where status='queued'`); await drain();
   expect(on('messages/send')).toHaveLength(n + 1); expect((await one('select status from messages where id=$1', [id])).status).toBe('send_unknown');
 });

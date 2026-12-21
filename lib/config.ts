@@ -6,10 +6,13 @@ export const isDemo = () => mode() === 'demo';
 export const onVercel = () => !!process.env.VERCEL;
 
 export const keys = {
-  anthropic: () => env('ANTHROPIC_API_KEY'),
-  anthropicModel: () => env('ANTHROPIC_MODEL') || 'claude-sonnet-5-5',
+  /** Any OpenAI-compatible chat API: DeepSeek, ISOQUANT, OpenAI. */
+  aiKey: () => env('AI_API_KEY'),
+  aiBase: () => (env('AI_BASE_URL') || 'https://api.deepseek.com').replace(/\/$/, ''),
+  aiModel: () => env('AI_MODEL') || 'deepseek-flash',
+  /** Embeddings for the feedback loop's meaning search. Optional: without it, matching is by wording only. */
   openai: () => env('OPENAI_API_KEY'),
-  openaiModel: () => env('OPENAI_MODEL'),
+  embedModel: () => env('EMBED_MODEL') || 'text-embedding-3-small',
   serper: () => env('SERPER_API_KEY'),
   hunter: () => env('HUNTER_API_KEY'),
   googleId: () => env('GOOGLE_CLIENT_ID'),
@@ -26,7 +29,8 @@ export const keys = {
 
 /** Whether prompts go to a real model. Demo uses built-in rules unless DEMO_USE_AI=1. */
 export const usesModel = () =>
-  (!!keys.anthropic() || (!!keys.openai() && !!keys.openaiModel())) && (!isDemo() || env('DEMO_USE_AI') === '1');
+  !!keys.aiKey() && (!isDemo() || env('DEMO_USE_AI') === '1');
+export const usesEmbeddings = () => !!keys.openai() && (!isDemo() || env('DEMO_USE_AI') === '1');
 
 /** Live scraping happens in GitHub Actions unless SCRAPE_WITH=app. Demo mode has nothing to scrape. */
 export const scrapesOnGithub = () => !isDemo() && env('SCRAPE_WITH') !== 'app';

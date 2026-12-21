@@ -5,7 +5,8 @@ import { stage2, type Ev } from '@/lib/rules/stage2';
 import { matchRole, rankPeople } from '@/lib/rules/poc';
 import { addBusinessDays, checkSlot, findSlots, fmtSlot, ist } from '@/lib/rules/slots';
 import { canMove } from '@/lib/rules/status';
-import { changeRatio, checkDraft, observe, stripQuoted } from '@/lib/rules/email';
+import { changeRatio, checkDraft, stripQuoted } from '@/lib/rules/email';
+import { guard } from '@/lib/agents/outreach';
 import { parseRss } from '@/lib/connectors/sources';
 import { mime } from '@/lib/connectors/google';
 import { parsePage } from '@/lib/connectors/http';
@@ -35,19 +36,26 @@ describe('stage 1', () => {
   it('reads the stage only when written', () => { expect(stageInText('raises $5M series-b')).toBe('Series B'); expect(stageInText('raises $50M')).toBeNull(); });
 });
 
-describe('stage 2', () => {
+describe('rubric 2: six signals, 100 points', () => {
   const e = (signal: Ev['signal'], strength: number, basis: Ev['basis'] = 'page', claim = 'x'): Ev => ({ signal, strength, basis, claim, source: 's' });
-  it('qualifies on real signals', () => expect(stage2([e('compliance', 3), e('enterprise', 3)], 4).verdict).toBe('fit'));
-  it('does not let inferred evidence qualify anyone', () => expect(stage2([e('compliance', 3, 'inferred'), e('security', 3, 'inferred'), e('enterprise', 3), e('hiring', 1)], 4).verdict).not.toBe('fit'));
-  it('never calls thin research a bad fit', () => expect(stage2([], 1).verdict).toBe('more_research'));
-  it('rejects only with sources read', () => expect(stage2([], 4).verdict).toBe('not_fit'));
-  it('sends competitor customers to a person', () => expect(stage2([e('compliance', 3, 'page', 'Uses Vanta'), e('enterprise', 3)], 4)).toMatchObject({ verdict: 'review', competitor: 'Vanta' }));
+  const b2b = { b2b_saas: { value: 'yes' as const } }, none = { certification: { value: 'none' as const, trust_page_read: true } };
+  it('weights the signals 25, 25, 15, 15, 10, 10', () => expect(stage2([e('enterprise_pressure', 3), e('compliance_intent', 3), e('security_buyers', 3), e('cloud_native', 3)], { ...b2b, ...none, funded_months_ago: 3 }, { pagesRead: 2 })).toMatchObject({ total: 100, verdict: 'qualify' }));
+  it('qualifies at 70', () => expect(stage2([e('enterprise_pressure', 3), e('compliance_intent', 3)], { ...b2b, ...none }, { pagesRead: 2 })).toMatchObject({ total: 65, verdict: 'review' }));
+  it('drops under 40', () => expect(stage2([e('cloud_native', 3)], { ...b2b, ...none }, { pagesRead: 2 })).toMatchObject({ total: 25, verdict: 'drop' }));
+  it('stops at once when already certified', () => expect(stage2([e('enterprise_pressure', 3), e('compliance_intent', 3)], { ...b2b, certification: { value: 'certified', name: 'SOC 2 Type II' } }, { pagesRead: 2 })).toMatchObject({ verdict: 'drop', stop: 'certified' }));
+  it('stops at once when not B2B', () => expect(stage2([e('enterprise_pressure', 3)], { b2b_saas: { value: 'no' } }, { pagesRead: 2 })).toMatchObject({ verdict: 'drop', stop: 'not_b2b' }));
+  it('sends an unknown buyer to a person', () => expect(stage2([e('enterprise_pressure', 3), e('compliance_intent', 3)], { ...none, funded_months_ago: 2 }, { pagesRead: 2 }).verdict).toBe('review'));
+  it('treats an unknown certification as a gap, and flags it', () => { const r = stage2([], b2b, { pagesRead: 1 }); expect(r.points.cert_gap).toBe(10); expect(r.flags.join()).toMatch(/treated as not certified/); });
+  it('caps second-hand evidence', () => expect(stage2([e('enterprise_pressure', 3, 'snippet'), e('compliance_intent', 3, 'inferred')], b2b, { pagesRead: 1 }).points).toMatchObject({ enterprise_pressure: 17, compliance_intent: 8 }));
+  it('never scores an unreadable site', () => expect(stage2([], {}, { pagesRead: 0 }).verdict).toBe('review'));
+  it('sends competitor customers to a person', () => expect(stage2([e('enterprise_pressure', 3), e('compliance_intent', 3, 'page', 'Uses Vanta'), e('security_buyers', 3)], { ...b2b, ...none, funded_months_ago: 1 }, { pagesRead: 2 })).toMatchObject({ verdict: 'review', competitor: 'Vanta' }));
 });
 
-describe('contact hierarchy', () => {
-  it.each([['Chief Compliance Officer', 1], ['Head of Risk & Compliance', 2], ['VP of Compliance', 2], ['CISO', 3], ['Chief Information Security Officer', 3], ['Head of Information Security', 4], ['Director of Security', 4], ['Co-founder & CTO', 5], ['CEO and Founder', 6]])('%s', (t, r) => expect(matchRole(t)?.rank).toBe(r));
-  it.each(['Compliance Analyst', 'Security Engineer', 'Executive Assistant to the CEO', 'Former CTO', 'Head of Security Sales', 'Compliance Manager', 'Head of Design', 'Chief of Staff to CEO'])('%s is not the role', (t) => expect(matchRole(t)).toBeNull());
-  it('prefers compliance over an easier CTO', () => expect(rankPeople([{ name: 'a', title: 'CTO' }, { name: 'b', title: 'Head of Compliance' }, { name: 'c', title: 'CEO' }])[0].name).toBe('b'));
+describe('rubric 3: the decision-maker ladder', () => {
+  it.each([['CISO', 1], ['Head of Security', 1], ['Head of Compliance', 1], ['Chief Compliance Officer', 1], ['VP of Compliance', 1], ['Head of IT', 2], ['Director of Infrastructure', 2], ['CTO', 3], ['VP Engineering', 3], ['Co-founder & CTO', 3], ['Founder', 4], ['CEO and Founder', 4]])('%s', (t, r) => expect(matchRole(t)?.rank).toBe(r));
+  it.each(['Compliance Analyst', 'Security Engineer', 'Executive Assistant to the CEO', 'Former CTO', 'Head of Security Sales', 'Compliance Manager', 'Head of Design', 'Chief of Staff to CEO', 'Board Member'])('%s is not on the ladder', (t) => expect(matchRole(t)).toBeNull());
+  it('prefers the security lead over an easier CTO', () => expect(rankPeople([{ name: 'a', title: 'CTO' }, { name: 'b', title: 'Head of Compliance' }, { name: 'c', title: 'CEO' }])[0].name).toBe('b'));
+  it('goes straight to the CTO or founder under 50 people', () => expect(rankPeople([{ name: 'a', title: 'CTO' }, { name: 'b', title: 'Head of Security' }], 35)[0].name).toBe('a'));
 });
 
 describe('scheduling', () => {
@@ -69,8 +77,7 @@ describe('status', () => {
 describe('email', () => {
   const ai = 'Hi Meera,\n\nI hope this finds you well. Sprinto automates compliance.\n\nAudits take time.\n\nWould it be useful to compare notes on a 30-minute call some time next week?\n\n--\nMe';
   const mine = 'Hi Meera,\n\nHarborlane is hiring a compliance manager.\n\nAudits take time. That often slows deals. Sprinto automates compliance.\n\nWorth a short call?\n\n--\nMe';
-  it('learns the three corrections from the brief', () => expect(observe(ai, mine, 'Harborlane').map((o) => o.key)).toEqual(expect.arrayContaining(['specific_opening', 'late_pitch', 'short_cta'])));
-  it('keeps company details out of style', () => expect(observe(mine, mine.replace('a compliance manager', 'two compliance managers in Pune'), 'Harborlane')[0].scope).toBe('company'));
+  it('holds agent emails that break a guardrail', () => { expect(guard('Only 20% of teams', [])).toMatch(/percentage/); expect(guard('A discount', [])).toMatch(/price/); expect(guard('See https://x.com', [])).toMatch(/link/); expect(guard('Happy to find a time.', [])).toBeNull(); expect(guard('Synergy!', ['synergy'])).toMatch(/avoid/); });
   it('checks drafts', () => {
     const o = { maxCta: 14, anchors: ['Harborlane'], avoid: [], maxWords: 110 };
     expect(checkDraft(mine, o).every((c) => c.ok)).toBe(true);

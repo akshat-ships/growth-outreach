@@ -18,7 +18,7 @@ export async function testAccounts(): Promise<Result[]> {
     ...(scrapesOnGithub() ? [t('GitHub Actions', true, async () => { requireScraper(); return scraperState(); })] : []),
     t('TechCrunch', true, async () => `${(await techCrunch()).length} funding articles in the feed`),
     t('Google News', true, async () => `${(await googleNews()).length} funding articles this week`),
-    t('AI model', !!keys.anthropic() || !!keys.openai(), async () => { await ask(z.object({ ok: z.boolean() }), 'Reply with ok set to true.', 'Check', 1000); return 'Answered correctly'; }),
+    t('AI model', !!keys.aiKey(), async () => { await ask(z.object({ ok: z.boolean() }), 'Reply with ok set to true.', 'Check', 1000); return 'Answered correctly'; }),
     t('Web search', !!keys.serper(), async () => `${(await search('Sprinto compliance', 3)).length} results`),
     t('Hunter', !!keys.hunter(), async () => { const a = await api('https://api.hunter.io/v2/account', { label: 'Hunter', headers: { 'X-API-KEY': keys.hunter() } }); return `Key works${a.data?.plan_name ? `, ${a.data.plan_name} plan` : ''}`; }),
     t('Google', !!(await googleAccount()), async () => `Calendar readable, ${(await calendarBusy(new Date(), new Date(Date.now() + 7 * 864e5))).length} busy blocks this week`),

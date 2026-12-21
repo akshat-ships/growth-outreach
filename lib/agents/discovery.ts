@@ -5,7 +5,7 @@ import { settings } from '../settings';
 import { classifySite, extractNews } from '../ai';
 import { dealroom, googleNews, search, techCrunch, type Item } from '../connectors/sources';
 import { getPage } from '../connectors/http';
-import { demoDomain, demoItems, demoName, demoPages } from '../demo/data';
+import { demoDomain, demoItems, demoName, demoPage } from '../demo/data';
 import { normName, toDomain } from '../rules/domain';
 import { stage1, stageInText, type Stage1 } from '../rules/stage1';
 import { enqueue, log } from './memory';
@@ -92,7 +92,7 @@ async function collect() {
 
 /** Find the official site: first a link in the article, then search. Either way the page must name the company. */
 async function resolveSite(f: Found): Promise<{ domain: string; text: string } | null> {
-  if (isDemo()) { const d = demoDomain(f.name); return d ? { domain: d, text: safe(() => demoPages(d)[0].text) } : null; }
+  if (isDemo()) { const d = demoDomain(f.name); return d ? { domain: d, text: safe(() => demoPage(`https://${d}`).text) } : null; }
   const n = normName(f.name), tries: string[] = [];
   const tc = f.items.find((i) => i.source === 'TechCrunch');
   if (tc) try { tries.push(...(await getPage(tc.url)).links.filter((l) => normName(l.text) === n && !/techcrunch|linkedin|crunchbase|twitter|x\.com/.test(l.href)).map((l) => l.href)); } catch { /* fall through to search */ }

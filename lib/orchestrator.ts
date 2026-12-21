@@ -6,13 +6,12 @@ import { enqueue, log, review } from './agents/memory';
 import { discover } from './agents/discovery';
 import { research } from './agents/research';
 import { qualify } from './agents/qualification';
-import { findContact } from './agents/contact';
-import { draftFollowUp, draftIntro, sendMessage, sweepFollowUps } from './agents/outreach';
-import { pollReplies, processReply } from './agents/reply';
-import { book, handleTimeReply, proposeSlots } from './agents/scheduling';
+import { findContact, researchPerson } from './agents/contact';
+import { draftIntro, sendFollowUp, sendMessage, sweepFollowUps } from './agents/outreach';
+import { handleReply, pollReplies } from './agents/agent';
 import { startScraper } from './connectors/github';
 import { syncCrm } from './agents/crm';
-import { learnFromEdit } from './agents/learning';
+import { capture } from './agents/learning';
 
 export type Task = { id: number; type: string; payload: any; run_id: number | null; company_id: number | null; attempts: number };
 type Handler = (p: any, t: Task) => Promise<string | void>;
@@ -22,23 +21,21 @@ export const AGENTS: Record<string, { agent: string; doing: string; run: Handler
   'company.research': { agent: 'Company research', doing: 'Reading sources', run: (p, t) => research(p.companyId, t.run_id) },
   'company.qualify': { agent: 'ICP qualification', doing: 'Scoring the evidence', run: (p, t) => qualify(p.companyId, t.run_id) },
   'contact.find': { agent: 'Contact discovery', doing: 'Finding the right person', run: (p, t) => findContact(p.companyId, t.run_id) },
-  'outreach.draft': { agent: 'Outreach', doing: 'Writing the intro email', run: (p) => draftIntro(p.companyId) },
-  'outreach.follow_up': { agent: 'Outreach', doing: 'Writing a follow-up', run: (p) => draftFollowUp(p.companyId, p.attempt) },
-  'outreach.send': { agent: 'Outreach', doing: 'Sending an approved email', run: (p) => sendMessage(p.messageId) },
+  'contact.research': { agent: 'Contact discovery', doing: 'Researching the contact', run: (p) => researchPerson(p.companyId) },
+  'outreach.draft': { agent: 'Outreach', doing: 'Writing the first email', run: (p) => draftIntro(p.companyId) },
+  'outreach.follow_up': { agent: 'Outreach', doing: 'Sending a follow-up', run: (p) => sendFollowUp(p.companyId, p.attempt) },
+  'outreach.send': { agent: 'Outreach', doing: 'Sending an email', run: (p) => sendMessage(p.messageId) },
   'outreach.sweep': { agent: 'Reply management', doing: 'Checking who needs a follow-up', run: () => sweepFollowUps() },
   'reply.poll': { agent: 'Reply management', doing: 'Checking for replies', run: () => pollReplies() },
-  'reply.process': { agent: 'Reply management', doing: 'Reading a reply', run: (p) => processReply(p.messageId) },
-  'schedule.propose': { agent: 'Scheduling', doing: 'Finding open times', run: (p) => proposeSlots(p.companyId) },
-  'schedule.reply': { agent: 'Scheduling', doing: 'Reading a time request', run: (p) => handleTimeReply(p.messageId) },
-  'schedule.book': { agent: 'Scheduling', doing: 'Booking the call', run: (p) => book(p.meetingId) },
-  'crm.sync': { agent: 'CRM operations', doing: 'Updating the CRM', run: (p) => syncCrm(p.companyId) },
-  'learning.capture': { agent: 'Feedback and learning', doing: 'Studying an edit', run: (p) => learnFromEdit(p.messageId) },
+  'reply.process': { agent: 'Reply management', doing: 'Answering a reply', run: (p) => handleReply(p.messageId) },
+  'crm.sync': { agent: 'CRM operations', doing: 'Updating HubSpot', run: (p) => syncCrm(p.companyId) },
+  'learning.capture': { agent: 'Feedback and learning', doing: 'Capturing your edit', run: (p) => capture(p.messageId) },
 };
 
 /** Tasks that fetch from the web. In live mode only the GitHub Actions job takes these. */
 export const SCRAPE = ['discovery.run', 'company.research'];
 /** What follows scraping. Whoever is running, the job or the app, can do these. */
-export const PREPARE = ['company.qualify', 'contact.find', 'outreach.draft'];
+export const PREPARE = ['company.qualify', 'contact.find', 'contact.research', 'outreach.draft'];
 const appTypes = () => Object.keys(AGENTS).filter((t) => !scrapesOnGithub() || !SCRAPE.includes(t));
 
 const MAX_ATTEMPTS = 3;

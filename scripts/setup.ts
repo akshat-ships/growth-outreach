@@ -9,7 +9,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 
-const FILE = '.env', WORKFLOW = '.github/workflows/scrape.yml';
+const FILE = '.env', WORKFLOW = '.github/workflows/scrape.yml', AGENT = '.github/workflows/agent.yml';
 let mute = false;
 const out = new Writable({ write(c, _e, cb) { if (!mute) process.stdout.write(c); cb(); } });
 const rl = createInterface({ input: process.stdin, output: out, terminal: !!process.stdin.isTTY });
@@ -61,7 +61,7 @@ async function item(i: Item): Promise<boolean> {
 }
 
 async function main() {
-  console.log('Growth Ops setup\nKeys are saved only in .env on this computer, unless you agree to copy some to GitHub at the end.');
+  console.log('Growth Engine setup\nKeys are saved only in .env on this computer, unless you agree to copy some to GitHub at the end.');
   if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Node 20.9 or newer is needed');
 
   if (!get('APP_SECRET')) set('APP_SECRET', randomBytes(32).toString('hex'));
@@ -74,7 +74,7 @@ async function main() {
     set('APP_PASSWORD', p);
   }
 
-  await item({ key: 'DATABASE_URL', title: '1. Database', how: ['Make a free Postgres database at https://neon.tech (or Supabase).', 'Copy its connection string. It starts with postgresql://'],
+  await item({ key: 'DATABASE_URL', title: '1. Database', how: ['Supabase > your project > Connect > Session pooler. Copy that connection string (it starts with postgresql:// and uses port 5432).', 'Put your database password in place of [YOUR-PASSWORD]. The session pooler works from Vercel and GitHub Actions.'],
     check: async (v) => {
       if (!/^postgres(ql)?:\/\//.test(v)) throw new Error('it should start with postgresql://');
       if (/@(localhost|127\.0\.0\.1)/.test(v)) throw new Error('GitHub cannot reach a database on your computer');
@@ -84,16 +84,19 @@ async function main() {
       return 'Connected, tables ready.';
     } });
 
-  if (!get('ANTHROPIC_API_KEY') && !get('OPENAI_API_KEY')) console.log('\nYou need one AI key. Claude is asked for first; skip it to use OpenAI.');
-  const model = get('ANTHROPIC_MODEL') || 'claude-sonnet-5-5';
-  const claude = !get('OPENAI_API_KEY') || get('ANTHROPIC_API_KEY') ? await item({ key: 'ANTHROPIC_API_KEY', title: '2. AI model: Claude', how: ['https://platform.claude.com > API keys'], optional: 'OpenAI is next.',
-    check: async (v) => { await http(`https://api.anthropic.com/v1/models/${model}`, { 'x-api-key': v, 'anthropic-version': '2023-06-01' }); return `${model} is available.`; } }) : false;
-  if (!claude) {
-    let ids: string[] = [];
-    if (await item({ key: 'OPENAI_API_KEY', title: '2. AI model: OpenAI', how: ['https://platform.openai.com/api-keys'],
-      check: async (v) => { ids = (await http('https://api.openai.com/v1/models', { authorization: `Bearer ${v}` })).data.map((m: any) => m.id); return 'Key works.'; } }))
-      await item({ key: 'OPENAI_MODEL', title: '   OpenAI model name', visible: true, how: ['Use one that supports structured outputs.'], check: async (v) => { if (!ids.includes(v)) throw new Error('your key cannot use that model'); return v; } });
+  console.log('\n2. AI model (any OpenAI-compatible API: DeepSeek, ISOQUANT, OpenAI)');
+  if (!get('AI_BASE_URL')) {
+    const base = await ask('  API address, or press Enter for https://api.deepseek.com: ');
+    set('AI_BASE_URL', (base || 'https://api.deepseek.com').replace(/\/$/, ''));
   }
+  let ids: string[] = [];
+  if (await item({ key: 'AI_API_KEY', title: '   AI key', how: [`The key for ${get('AI_BASE_URL')}. For ISOQUANT, use the address and key from your ISOQUANT dashboard.`],
+    check: async (v) => { ids = ((await http(`${get('AI_BASE_URL')}/models`, { authorization: `Bearer ${v}` })).data ?? []).map((m: any) => m.id); return `Key works${ids.length ? `. Models: ${ids.slice(0, 8).join(', ')}` : ''}.`; } }))
+    await item({ key: 'AI_MODEL', title: '   Model name', visible: true, how: [`Pick one from the list above${ids.length ? `, for example ${ids[0]}` : ''}. It must support JSON output.`],
+      check: async (v) => { if (ids.length && !ids.includes(v)) throw new Error('your key cannot use that model'); return v; } });
+  await item({ key: 'OPENAI_API_KEY', title: '   Optional: OpenAI key for meaning search', how: ['DeepSeek has no embeddings. An OpenAI key lets past corrections be matched by meaning, not only by wording. It costs a fraction of a cent per draft.'],
+    optional: 'Corrections will be matched by wording.',
+    check: async (v) => { await http('https://api.openai.com/v1/models', { authorization: `Bearer ${v}` }); return 'Key works.'; } });
 
   await item({ key: 'SERPER_API_KEY', title: '3. Web search: Serper', how: ['https://serper.dev > API key', 'Covers Dealroom, G2, Indeed, Wellfound and finding people. The check uses one search.'], optional: 'Those sources will be marked as not connected.',
     check: async (v) => { await http('https://google.serper.dev/search', { 'X-API-KEY': v, 'content-type': 'application/json' }, { method: 'POST', body: JSON.stringify({ q: 'Sprinto', num: 1 }) }); return 'Search works.'; } });
@@ -106,7 +109,7 @@ async function main() {
     try { repo = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim().match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)?.[1] ?? ''; } catch { /* not linked yet */ }
     if (repo) { set('GH_REPO', repo); console.log(`  Repository: ${repo}`); } else console.log('  This folder is not linked to a GitHub repository yet. Push it, then run setup again.');
   }
-  if (!existsSync(WORKFLOW)) console.log(`  Missing ${WORKFLOW}. Scraping cannot start until that file is in place and pushed.`);
+  for (const w of [WORKFLOW, AGENT]) if (!existsSync(w)) console.log(`  Missing ${w}. Put it in place and push it.`);
   if (repo) await item({ key: 'GH_TOKEN', title: '   GitHub token', how: ['https://github.com/settings/personal-access-tokens/new', `Repository access: only ${repo}. Permissions: Actions, Read and write.`], optional: 'The 8:00 AM run still works, but the buttons in the app cannot start it.',
     check: async (v) => {
       const r = await gh(repo, v); await gh(`${repo}/actions/workflows`, v);
@@ -125,9 +128,16 @@ async function main() {
   await item({ key: 'HUBSPOT_TOKEN', title: '7. CRM: HubSpot', how: ['HubSpot > Settings > Integrations > Private apps > create one', 'Scopes: crm.objects.companies and crm.objects.contacts (read and write), crm.schemas.companies.write'], optional: 'CRM updates wait until it is added.',
     check: async (v) => { await http('https://api.hubapi.com/crm/v3/objects/companies?limit=1', { authorization: `Bearer ${v}` }); return 'Companies readable.'; } });
 
-  const secrets = ['DATABASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'SERPER_API_KEY', 'HUNTER_API_KEY'].filter(get), vars = ['ANTHROPIC_MODEL', 'OPENAI_MODEL'].filter(get);
+  console.log('\n8. Vercel');
+  if (!/^https:\/\//.test(get('APP_URL'))) {
+    const u = await ask('  Your Vercel address (https://...vercel.app), or press Enter if not deployed yet: ');
+    if (/^https:\/\/[^\s]+$/.test(u)) { set('APP_URL', u.replace(/\/$/, '')); console.log(`  Saved. Add ${get('APP_URL')}/api/google/callback to the Google client's redirect URIs too.`); }
+  }
+  console.log('  In Vercel > Project > Settings > Environment Variables, add every line of .env except DEMO_DATABASE_URL, with APP_MODE=live.');
+
+  const secrets = ['DATABASE_URL', 'AI_API_KEY', 'OPENAI_API_KEY', 'SERPER_API_KEY', 'HUNTER_API_KEY', 'CRON_SECRET'].filter(get), vars = ['AI_BASE_URL', 'AI_MODEL', ...(/^https:/.test(get('APP_URL')) ? ['APP_URL'] : [])].filter(get);
   if (repo && secrets.length) {
-    console.log('\n8. Keys for the GitHub job');
+    console.log('\n9. Keys for the GitHub jobs (scraping, and waking the agent every 15 minutes)');
     // gh would otherwise pick up the app's limited token, which can't write secrets
     const env = { ...process.env }; delete env.GH_TOKEN; delete env.GITHUB_TOKEN; delete env.GH_REPO;
     const run = (a: string[], input?: string) => spawnSync('gh', a, { input, env, encoding: 'utf8' });
@@ -139,7 +149,7 @@ async function main() {
     } else console.log(`  Not copied. You can add them at ${page}`);
   }
 
-  const ready = !!get('DATABASE_URL') && !!(get('ANTHROPIC_API_KEY') || (get('OPENAI_API_KEY') && get('OPENAI_MODEL')));
+  const ready = !!get('DATABASE_URL') && !!get('AI_API_KEY') && !!get('AI_MODEL');
   if (ready && get('APP_MODE') !== 'live' && await yes('\nThe essentials are ready. Switch the app to live mode?')) set('APP_MODE', 'live');
   if (!get('APP_MODE')) set('APP_MODE', 'demo');
   if (get('APP_MODE') !== 'live') console.log('\nThe app stays in demo mode, with fictional data. Run setup again to go live.');

@@ -1,0 +1,306 @@
+/**
+ * Agents 7 and 8: the reply and booking agent (Session 4).
+ * The model reads each reply and chooses the next tool; the code runs it, checks it, and records it in the state object.
+ * No person is involved unless the agent escalates. Rules that must hold every time are code, not prompts.
+ */
+import { createHash } from 'node:crypto';
+import { isDemo, NotConnected, Permanent } from '../config';
+import { j, one, q, tx } from '../db';
+import { settings } from '../settings';
+import { nextStep, readReply, type Obs, type ReplyRead, type StepRead } from '../ai';
+import { calendarBusy, calendarCreate, calendarMove, gmailThread, googleAccount } from '../connectors/google';
+import { HttpError } from '../connectors/http';
+import { demoBusy } from '../demo/data';
+import { stripQuoted } from '../rules/email';
+import { addBusinessDays, CALL_MINUTES, checkSlot, findSlots, fmtSlot, PROBLEM, type Range } from '../rules/slots';
+import { company, enqueue, log, message, resolveReviews, review, selectedContact, setStatus, thread } from './memory';
+import { agentSend, escalate, stopContact } from './outreach';
+import { markReply } from './learning';
+import { mistake } from './mistakes';
+
+/* ---------- The state object: fixed fields, read before and written after every tool ---------- */
+export type State = {
+  reply_status: 'no_reply' | 'interested' | 'maybe' | 'not_interested' | 'out_of_office' | 'unclear';
+  calendar_checked: boolean; times_proposed: string[]; times_rejected: string[]; reply_round: number;
+  meeting_status: 'unscheduled' | 'pending_confirmation' | 'confirmed'; crm_logged: boolean;
+  follow_ups: number; agent_emails: number; last_action: string | null; escalated: string | null;
+};
+export async function getState(companyId: number): Promise<State> {
+  await q('insert into agent_state(company_id) values($1) on conflict do nothing', [companyId]);
+  return (await one<State>('select * from agent_state where company_id=$1', [companyId]))!;
+}
+async function setState(companyId: number, patch: Partial<State>) {
+  const keys = Object.keys(patch);
+  if (!keys.length) return;
+  await q(`update agent_state set ${keys.map((k, i) => `${k}=$${i + 2}`).join(', ')}, updated_at=now() where company_id=$1`,
+    [companyId, ...keys.map((k) => { const v = (patch as any)[k]; return Array.isArray(v) ? j(v) : v; })]);
+}
+
+/* ---------- The tools, described by the four golden rules ---------- */
+export const TOOL_DOCS = `- check_calendar(start): Checks whether one exact 30-minute start time is free and allowed (weekday, 10 AM to 6 PM IST, not next to another intro call). Use when they propose or accept a specific time. Don't use to list times, or for dates more than 30 days out. Returns: free / busy with the reason / no-calendar-access.
+- find_open_times(start): Finds ${3} open 30-minute times, never repeating any time already offered or turned down. start is optional: a time to search near. Use when they are interested or hesitant and no time is agreed, or their time was busy. Don't use when a time is already free and agreed. Returns: a list of times, or none.
+- book_meeting(start): Creates the Google Calendar event with a Meet link and emails them the invite, or moves the booked call. Use only after check_calendar returned free for this same start in this turn, and only for a time they proposed or accepted. Returns: booked / failed.
+- send_email(email_kind, body): Sends one email in the thread, to them only. email_kind: reply (answer, persuade), slots (offer the times from the last find_open_times), confirm (after book_meeting). Use at most once per turn, after any calendar work. Returns: sent / held by a guardrail.
+- update_crm(note): Records this turn's outcome in HubSpot. Use once, at the end. Returns: logged.
+- close_lead(note): Ends the conversation when they decline. Don't use for "not now" or questions. Returns: closed.
+- escalate(note): Hands the conversation to the Growth Lead. Use for a question the approved facts can't answer, anything risky, or when unsure. Returns: escalated.
+- done(): Ends the turn.`;
+
+/** Session 4's retry table: decided per tool before anything runs. */
+export const RETRY: Record<string, { transient: string; permanent: string }> = {
+  check_calendar: { transient: 'Retry up to 3 times, then hand to you', permanent: 'Hand to you at once' },
+  find_open_times: { transient: 'Retry up to 3 times, then hand to you', permanent: 'Hand to you at once' },
+  book_meeting: { transient: 'Retry up to 3 times with the same event id (no duplicates), then hand to you', permanent: 'Stop and hand to you' },
+  send_email: { transient: 'Never retried: it might have gone out. You check Gmail', permanent: 'Hand to you at once' },
+  update_crm: { transient: 'Retried in the background', permanent: 'Hand to you; nothing else waits on it' },
+};
+async function withRetry<T>(tool: string, fn: () => Promise<T>): Promise<T> {
+  for (let i = 1; ; i++) {
+    try { return await fn(); } catch (e) {
+      const transient = !(e instanceof Permanent || e instanceof NotConnected) && !(e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429);
+      if (!transient || i >= 3) throw e;
+      await new Promise((r) => setTimeout(r, 500 * 2 ** i));
+    }
+  }
+}
+
+/* ---------- Calendar ---------- */
+async function calendar(companyId: number) {
+  const s = await settings(), now = new Date(), to = new Date(+now + 30 * 864e5);
+  const mine = await one<{ start_at: Date; end_at: Date }>(`select start_at, end_at from meetings where company_id=$1 and status='booked'`, [companyId]);
+  let busy: Range[] = isDemo() ? demoBusy(now, to) : await calendarBusy(now, to);
+  if (mine) busy = busy.filter((b) => !(+b.start === +new Date(mine.start_at) && +b.end === +new Date(mine.end_at))); // a call being moved doesn't block itself
+  const calls = (await q<{ start_at: Date; end_at: Date }>(`select start_at, end_at from meetings where status in ('agreed','booked') and company_id <> $1`, [companyId])).map((m) => ({ start: new Date(m.start_at), end: new Date(m.end_at) }));
+  return { busy, calls, gapMinutes: s.gapMinutes, notBefore: new Date(+now + s.leadHours * 36e5), count: s.slotsToOffer, to };
+}
+
+/* ---------- Reading the inbox ---------- */
+export async function pollReplies(): Promise<string> {
+  if (isDemo() || !(await googleAccount())) return 'No inbox to check';
+  const threads = await q<{ thread_id: string; company_id: number }>(`select distinct thread_id, company_id from messages where thread_id is not null and not simulated and at > now() - interval '60 days'`);
+  let n = 0;
+  for (const t of threads) {
+    if (await one(`select 1 from messages where company_id=$1 and status='sending'`, [t.company_id])) continue;
+    const g = await gmailThread(t.thread_id);
+    if (g.lastRfcId) await q(`update messages set rfc_id=$2 where id=(select id from messages where thread_id=$1 order by at desc, id desc limit 1)`, [t.thread_id, g.lastRfcId]);
+    for (const m of g.mine) // written by hand in Gmail: still our turn taken
+      await q(`insert into messages(company_id,direction,kind,subject,body,status,approved_hash,approved_by,provider_id,thread_id,rfc_id,at) values($1,'out','reply',$2,$3,'sent','written-in-gmail','person',$4,$5,$6,$7) on conflict do nothing`, [t.company_id, m.subject, stripQuoted(m.body), m.id, t.thread_id, m.rfcId, m.at]);
+    for (const m of g.incoming) {
+      if (/mailer-daemon|postmaster/i.test(m.from)) { await bounced(t.company_id, m.id, t.thread_id, m.body, m.at); continue; }
+      if (await receive(t.company_id, { subject: m.subject, body: m.body, providerId: m.id, threadId: t.thread_id, rfcId: m.rfcId, at: m.at, auto: m.auto })) n++;
+    }
+  }
+  return `${n} new replies`;
+}
+async function bounced(companyId: number, id: string, threadId: string, body: string, at: Date) {
+  const r = await one(`insert into messages(company_id,direction,kind,subject,body,status,provider_id,thread_id,at,analysis) values($1,'in','incoming','Delivery failed',$2,'received',$3,$4,$5,$6) on conflict do nothing returning id`, [companyId, body.slice(0, 1000), id, threadId, at, j({ intent: 'bounced', summary: 'The email could not be delivered.', action: 'Choose another address', handled: true })]);
+  if (!r) return;
+  const p = await selectedContact(companyId);
+  await q(`update contacts set email_status='invalid' where company_id=$1 and selected`, [companyId]);
+  await mistake(companyId, 'bounce', `${p?.email ?? 'The address'} bounced`, 'Marked invalid; it will not be used again.');
+  await escalate(companyId, 'contact', 'An email bounced', 'The address does not accept mail. Enter another one or choose someone else.');
+}
+export async function receive(companyId: number, m: { subject: string; body: string; providerId: string; threadId: string; rfcId?: string | null; at?: Date; auto?: boolean; simulated?: boolean }): Promise<number | null> {
+  return tx(async () => {
+    const p = await one<{ id: number }>('select id from contacts where company_id=$1 and selected', [companyId]);
+    const r = await one<{ id: number }>(`insert into messages(company_id,contact_id,direction,kind,subject,body,status,provider_id,thread_id,rfc_id,at,simulated,facts) values($1,$2,'in','incoming',$3,$4,'received',$5,$6,$7,$8,$9,$10) on conflict do nothing returning id`,
+      [companyId, p?.id ?? null, m.subject, stripQuoted(m.body).slice(0, 20000), m.providerId, m.threadId, m.rfcId ?? null, m.at ?? new Date(), m.simulated ?? false, j({ auto: m.auto ?? false })]);
+    if (r) await enqueue('reply.process', { messageId: r.id }, { companyId });
+    return r?.id ?? null;
+  });
+}
+
+const STATUS_OF: Record<ReplyRead['intent'], State['reply_status']> = {
+  interested: 'interested', accepts_time: 'interested', suggests_time: 'interested', declines_times: 'interested',
+  maybe: 'maybe', question: 'maybe', not_interested: 'not_interested', unsubscribe: 'not_interested', out_of_office: 'out_of_office', unclear: 'unclear',
+};
+const MAX_STEPS = 8;
+
+/** One turn of the agent, for one incoming reply. */
+export async function handleReply(messageId: number): Promise<string> {
+  const m = await message(messageId);
+  if (m.analysis?.handled) return 'Already handled';
+  const id = m.company_id, c = await company(id), s = await settings(), p = await selectedContact(id), t = await thread(id);
+  let st = await getState(id);
+  const booked = await one<{ start_at: Date; event_id: string | null }>(`select * from meetings where company_id=$1 and status='booked'`, [id]);
+  const read = m.analysis?.intent ? (m.analysis as ReplyRead) : await readReply({
+    text: m.body, subject: m.subject, auto: !!m.facts?.auto, offered: st.times_proposed.map((x) => fmtSlot(x)), now: new Date(m.at), booked: booked ? fmtSlot(booked.start_at) : null,
+    thread: t.filter((x) => x.id !== m.id).slice(-6).map((x) => `${x.direction === 'out' ? 'Us' : 'Them'}: ${x.body}`).join('\n\n'),
+  });
+  const actions: string[] = [];
+  const finish = async (summary: string, human = false) => {
+    await q('update messages set analysis=$2 where id=$1', [m.id, j({ ...read, actions, action: summary, human, handled: true })]);
+    await log('Reply management', `${read.summary} ${summary}`, { companyId: id });
+    return summary;
+  };
+  await setState(id, { reply_status: STATUS_OF[read.intent], reply_round: st.reply_round + (read.intent === 'out_of_office' ? 0 : 1) });
+  st = await getState(id);
+
+  // Rules that must be right every time are code, decided before the model chooses anything.
+  if (read.intent === 'out_of_office') {
+    const back = read.return_date && !isNaN(+new Date(read.return_date)) ? new Date(`${read.return_date}T00:00:00+05:30`) : null;
+    const until = back && back > new Date() ? addBusinessDays(back, 1) : addBusinessDays(new Date(), s.oooDefaultDays);
+    await q('update companies set snooze_until=$2 where id=$1', [id, until]);
+    if (read.other_contact) await review('alt_contact', `${c.name} named someone else`, `${read.other_contact} was given while ${p?.name ?? 'your contact'} is away. Nothing goes to them unless you decide.`, { companyId: id, messageId: m.id });
+    return finish(`Away. Waiting until ${fmtSlot(until).split(',')[0]} before following up.`);
+  }
+  if (c.suppressed || c.status === 'rejected') { await review('closed_reply', `${c.name} wrote again after declining`, read.summary, { companyId: id, messageId: m.id }); return finish('Closed conversation. Read it and decide whether to reopen.', true); }
+  if (c.status !== 'meeting_booked') await setStatus(id, 'replied', 'They replied', 'Reply management');
+  await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); // drafts written before this reply are out of date
+
+  if (read.intent === 'unsubscribe' || (read.intent === 'not_interested' && read.confidence >= 0.7)) {
+    await markReply(id, 'negative');
+    await mistake(id, 'bad_reply', `${c.name} said no`, m.body.slice(0, 500), { objection: read.objection });
+    await stopContact(id, read.intent === 'unsubscribe' ? 'Asked not to be contacted again' : 'Declined', 'Reply management');
+    actions.push('close_lead');
+    await enqueue('crm.sync', { companyId: id }, { companyId: id });
+    return finish('Closed. No more emails will be sent.');
+  }
+  if (read.intent === 'unclear' || read.confidence < 0.7) {
+    await escalate(id, 'ambiguous', `Unclear reply from ${c.name}`, read.summary);
+    return finish('Handed to you: the reply was not clear enough to act on.', true);
+  }
+  if (!s.autonomous) { await escalate(id, 'ambiguous', `${c.name} replied`, `${read.summary} The agent is switched off, so this is yours.`); return finish('Agent is off. Handed to you.', true); }
+  if (st.agent_emails >= s.maxAgentEmails && !booked) { await escalate(id, 'stalled', `${c.name}: no booking after ${st.agent_emails} replies`, 'The conversation is going round without a call. Take it from here.'); return finish('Handed to you: too many rounds without a booking.', true); }
+  if (st.reply_round > s.maxRounds && !booked) { await escalate(id, 'stalled', `${c.name}: ${st.reply_round - 1} rounds without agreeing a time`, 'Take it from here.'); return finish('Handed to you after the round limit.', true); }
+  if (['interested', 'accepts_time', 'suggests_time'].includes(read.intent)) await markReply(id, 'positive');
+  if (read.intent === 'declines_times') await setState(id, { times_rejected: [...st.times_rejected, ...st.times_proposed], times_proposed: [] });
+  if (c.status === 'replied' && ['interested', 'accepts_time', 'suggests_time', 'declines_times'].includes(read.intent)) await setStatus(id, 'interested', read.summary, 'Reply management');
+
+  const requested = read.intent === 'accepts_time' ? st.times_proposed[(read.slot ?? 0) - 1] ?? null : read.intent === 'suggests_time' ? read.time : null;
+  const obs: Obs[] = [];
+  let sent = false, lastTimes: Date[] = [], lastCheck: { start: string; free: boolean } | null = null, bookedNow: { when: string; meet: string | null } | null = null, invalid = 0, ended: string | null = null;
+  const evidence = (await q(`select claim, quote from evidence where company_id=$1 order by strength desc limit 5`, [id])).map((e) => `${e.claim} ("${e.quote}")`);
+
+  for (let step = 0; step < MAX_STEPS && !ended; step++) {
+    st = await getState(id);
+    const call: StepRead = await nextStep({
+      state: { ...st, requested_time: requested, offered_times: st.times_proposed }, read, observations: obs, company: c.name, person: `${p?.name}, ${p?.title}`,
+      productFacts: s.productFacts, evidence, tools: TOOL_DOCS, booked: booked ? fmtSlot(booked.start_at) : null,
+      thread: t.slice(-6).map((x) => `${x.direction === 'out' ? 'Us' : 'Them'}: ${x.body}`).join('\n\n'),
+    });
+    const no = (why: string) => { invalid++; obs.push({ tool: call.tool, result: `Not allowed: ${why}` }); };
+    actions.push(call.tool);
+    try {
+      switch (call.tool) {
+        case 'check_calendar': {
+          const start = call.start ? new Date(call.start) : null;
+          if (!start || isNaN(+start)) { no('give an exact start time'); break; }
+          if (+start > Date.now() + 30 * 864e5) { obs.push({ tool: 'check_calendar', result: 'busy: more than 30 days out, not bookable yet', data: { start: start.toISOString(), free: false, why: 'That date is too far out for us to book yet.' } }); lastCheck = { start: start.toISOString(), free: false }; break; }
+          const cal = await withRetry('check_calendar', () => calendar(id));
+          const problem = checkSlot(start, cal);
+          lastCheck = { start: start.toISOString(), free: !problem };
+          await setState(id, { calendar_checked: true });
+          obs.push({ tool: 'check_calendar', result: problem ? `busy: ${PROBLEM[problem]}` : `free: ${fmtSlot(start)}`, data: { start: start.toISOString(), free: !problem, why: problem ? `${fmtSlot(start).split(' (')[0]} doesn't work: ${PROBLEM[problem]}.` : null } });
+          break;
+        }
+        case 'find_open_times': {
+          const cal = await withRetry('find_open_times', () => calendar(id));
+          const used = new Set([...st.times_proposed, ...st.times_rejected].map((x) => +new Date(x)));
+          const near = call.start && !isNaN(+new Date(call.start)) ? new Date(call.start) : undefined;
+          lastTimes = findSlots({ ...cal, count: cal.count + used.size, near }).filter((x) => !used.has(+x)).slice(0, cal.count);
+          await setState(id, { calendar_checked: true });
+          obs.push({ tool: 'find_open_times', result: lastTimes.length ? lastTimes.map((x) => fmtSlot(x)).join('; ') : 'none', data: { times: lastTimes.map((x) => fmtSlot(x)) } });
+          break;
+        }
+        case 'book_meeting': {
+          const start = call.start ? new Date(call.start) : null;
+          if (!start || !lastCheck || +new Date(lastCheck.start) !== +start || !lastCheck.free) { no('check_calendar must return free for this exact time first'); break; }
+          if (!requested || +new Date(requested) !== +start) { no('they have not proposed or accepted this time'); break; }
+          bookedNow = await book(id, start);
+          await setState(id, { meeting_status: 'confirmed', times_proposed: [] });
+          obs.push({ tool: 'book_meeting', result: `booked: ${bookedNow.when}`, data: { ok: true, ...bookedNow } });
+          break;
+        }
+        case 'send_email': {
+          if (sent) { no('one email per turn'); break; }
+          const kind = call.email_kind ?? 'reply';
+          let body = (call.body ?? '').trim();
+          if (kind === 'slots') {
+            if (!lastTimes.length) { no('call find_open_times first'); break; }
+            body = `${body ? body + '\n\n' : ''}Here are some times for a 30-minute call:\n\n${lastTimes.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work, or is another time better?`;
+            await setState(id, { times_proposed: lastTimes.map((x) => x.toISOString()) });
+          } else if (kind === 'confirm') {
+            if (!bookedNow) { no('book_meeting first'); break; }
+            body = `You're booked for ${bookedNow.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way${bookedNow.meet && !isDemo() ? ` (${bookedNow.meet})` : ''}. Talk then.`.replace(/ \(https?:[^)]+\)/, '');
+          } else if (!body) { no('write the body'); break; }
+          const sentId = await agentSend(id, kind, body, { tool: 'send_email', turn: m.id });
+          sent = true;
+          await setState(id, { agent_emails: st.agent_emails + 1, last_action: kind });
+          obs.push({ tool: 'send_email', result: sentId ? 'sent' : 'held by a guardrail' });
+          break;
+        }
+        case 'update_crm':
+          await enqueue('crm.sync', { companyId: id }, { companyId: id });
+          await setState(id, { crm_logged: true });
+          obs.push({ tool: 'update_crm', result: 'logged' });
+          break;
+        case 'close_lead':
+          if (read.intent !== 'not_interested') { no('only when they decline'); break; }
+          await stopContact(id, 'Declined', 'Reply management'); ended = 'Closed.'; break;
+        case 'escalate':
+          await escalate(id, read.intent === 'question' ? 'question' : 'ambiguous', `${c.name} needs you`, `${read.summary} ${call.note ?? call.reason}`);
+          ended = 'Handed to you.'; break;
+        case 'done': ended = 'Done.'; break;
+      }
+    } catch (e: any) {
+      obs.push({ tool: call.tool, result: `failed: ${e.message}`, data: { ok: false } });
+      await mistake(id, 'failed_step', `${call.tool} failed for ${c.name}`, e.message);
+      await escalate(id, 'failed', `${call.tool.replace('_', ' ')} failed for ${c.name}`, `${e.message}. ${RETRY[call.tool]?.permanent ?? ''}`);
+      return finish(`Stopped: ${call.tool} failed, handed to you.`, true);
+    }
+    if (invalid >= 3) break;
+  }
+  // Safety net: a booked call is always confirmed, and a turn never ends without either a reply or a person.
+  if (bookedNow && !sent) { await agentSend(id, 'confirm', `You're booked for ${bookedNow.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`, { safety: true }); sent = true; }
+  if (!sent && !ended?.startsWith('Handed') && !ended?.startsWith('Closed')) {
+    await escalate(id, 'ambiguous', `The agent did not answer ${c.name}`, `${read.summary} It ended its turn without replying, so this is yours.`);
+    return finish('Handed to you: the agent could not settle on a reply.', true);
+  }
+  if (!st.crm_logged || !actions.includes('update_crm')) await enqueue('crm.sync', { companyId: id }, { companyId: id });
+  return finish(ended?.startsWith('Handed') ? 'Handed to you.' : bookedNow ? `Booked for ${bookedNow.when}.` : 'Replied.', !!ended?.startsWith('Handed'));
+}
+
+/** Book, or move, the call. Rules are checked again here, then by the database itself. */
+export async function book(companyId: number, start: Date): Promise<{ when: string; meet: string | null }> {
+  const c = await company(companyId), p = await selectedContact(companyId), s = await settings();
+  if (!p?.email) throw new Permanent('The contact has no email address');
+  const problem = checkSlot(start, await calendar(companyId));
+  if (problem) throw new Permanent(`${fmtSlot(start)} can no longer be booked: ${PROBLEM[problem]}`);
+  const end = new Date(+start + CALL_MINUTES * 60000), block = new Date(+end + Math.max(1, s.gapMinutes) * 60000);
+  const existing = await one<any>(`select * from meetings where company_id=$1 and status in ('agreed','booked')`, [companyId]);
+  let m: any;
+  try {
+    m = await tx(async () => existing
+      ? one(`update meetings set start_at=$2, end_at=$3, block_until=$4, status=case when status='booked' then 'booked' else 'agreed' end where id=$1 returning *`, [existing.id, start, end, block])
+      : one(`insert into meetings(company_id,contact_id,status,start_at,end_at,block_until) values($1,$2,'agreed',$3,$4,$5)
+             on conflict (company_id) where status <> 'cancelled' do update set status='agreed', start_at=$3, end_at=$4, block_until=$5 returning *`, [companyId, p.id, start, end, block]));
+  } catch (e: any) {
+    if (e.code === '23P01') throw new Permanent('Another introductory call was just booked too close to that time');
+    throw e;
+  }
+  const eid = m.event_id ?? 'gops' + createHash('sha256').update(`${c.domain}|${m.id}`).digest('hex').slice(0, 28);
+  const ev = isDemo() ? { id: eid, link: null, meet: null }
+    : await withRetry('book_meeting', () => (existing?.event_id ? calendarMove(existing.event_id, start, end) : calendarCreate({ id: eid, start, end, attendee: s.testInbox || p.email!,
+      title: `${c.name} and Sprinto: introductory call`, description: `A 30-minute introduction between ${p.name} (${p.title}, ${c.name}) and ${s.senderName} (${s.senderTitle}).` })));
+  await tx(async () => {
+    await q(`update meetings set status='booked', event_id=$2, event_link=$3, meet_link=$4, simulated=$5 where id=$1`, [m.id, ev.id, ev.link, ev.meet, isDemo()]);
+    if (!['meeting_scheduling', 'meeting_booked'].includes(c.status)) await setStatus(c.id, 'meeting_scheduling', 'Time agreed', 'Scheduling');
+    await setStatus(c.id, 'meeting_booked', `${existing ? 'Moved to' : isDemo() ? 'Simulated booking for' : 'Booked and invited for'} ${fmtSlot(start)}`, 'Scheduling');
+    await resolveReviews(c.id, ['ambiguous', 'stalled'], 'Booked');
+  });
+  return { when: fmtSlot(start), meet: ev.meet };
+}
+
+/** When a person reads a reply as interested, the agent picks it up from there and offers times. */
+export async function offerTimes(companyId: number, lead = 'Thanks for getting back to me.'): Promise<string> {
+  const st = await getState(companyId), cal = await calendar(companyId);
+  const used = new Set([...st.times_proposed, ...st.times_rejected].map((x) => +new Date(x)));
+  const times = findSlots({ ...cal, count: cal.count + used.size }).filter((x) => !used.has(+x)).slice(0, cal.count);
+  if (!times.length) throw new Permanent('No open 30-minute times in the next 30 days');
+  const c = await company(companyId);
+  if (!['interested', 'meeting_scheduling', 'meeting_booked'].includes(c.status)) await setStatus(companyId, 'interested', 'You read the reply as interested', 'You', 'person');
+  await setState(companyId, { reply_status: 'interested', calendar_checked: true, times_proposed: times.map((x) => x.toISOString()), escalated: null });
+  await agentSend(companyId, 'slots', `${lead}\n\nHere are some times for a 30-minute call:\n\n${times.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work, or is another time better?`, { by: 'person' });
+  return `${times.length} times offered`;
+}

@@ -6,57 +6,59 @@ import type { HunterPerson } from '../connectors/hunter';
 type Firm = {
   domain: string; pages: Record<string, string>; jobs?: [string, string][]; g2?: string;
   people?: [string, string, string | null, string?, number?][]; down?: boolean;
+  /** Public pages about people (talks, posts, press), for contact research. */
+  press?: [string, string][];
 };
+// Each company shows one rule: who qualifies, who is dropped and why, small teams, unreachable sites, missing emails.
 export const FIRMS: Record<string, Firm> = {
   Harborlane: { domain: 'harborlane.example', pages: {
-    '/': 'Harborlane | Vendor payments platform\nHarborlane is a vendor payments platform for finance teams.\nTrusted by enterprise customers in logistics and retail.\nPay, reconcile and report in one place.',
-    '/security': 'Security at Harborlane\nOur SOC 2 Type II audit is underway and expected to finish this spring.\nOur security team runs a penetration test twice a year.',
-    '/about': 'About Harborlane\nMeera Kulkarni, Head of Compliance.\nTobias Renn, CTO.\nAnnika Voss, CEO & Co-founder.' },
+    '/': 'Harborlane | Vendor payments platform\nHarborlane is a vendor payments platform for finance teams.\nTrusted by enterprise customers in logistics and retail, and by two large banks.\nPay, reconcile and report in one place, running on AWS.',
+    '/security': 'Security at Harborlane\nOur SOC 2 Type II audit is underway and expected to finish this spring.\nEvery enterprise deal starts with a security questionnaire, and we answer each one.',
+    '/about': 'About Harborlane\nMeera Kulkarni, Head of Compliance.\nTobias Renn, CTO.\nAnnika Voss, CEO & Co-founder.\nWe are a team of 140 across Pune and Berlin.' },
     jobs: [['Security Compliance Manager', 'You will own our SOC 2 and ISO 27001 audits and collect evidence across engineering. You report to the Head of Compliance.'], ['Office Coordinator', 'Keep our Pune office running smoothly and greet visitors.']],
     g2: 'Harborlane Reviews. Accounts payable software. Reviewers are mostly in mid-market companies.',
-    people: [['Meera Kulkarni', 'Head of Compliance', 'meera.kulkarni@harborlane.example', 'valid', 96], ['Tobias Renn', 'CTO', 'tobias@harborlane.example', 'valid', 94]] },
+    people: [['Meera Kulkarni', 'Head of Compliance', 'meera.kulkarni@harborlane.example', 'valid', 96], ['Tobias Renn', 'CTO', 'tobias@harborlane.example', 'valid', 94]],
+    press: [['https://demo.example/fintech-podcast/ep-41', 'Fintech Ops Podcast, episode 41\nMeera Kulkarni said her priority this year is cutting the time security reviews add to enterprise deals.']] },
   Quillstead: { domain: 'quillstead.example', pages: {
     '/': 'Quillstead | Contract review software\nQuillstead is contract review software for in-house legal teams.\nOur enterprise plan adds SSO and audit logs for global insurers.',
     '/trust': 'Trust\nWe are preparing for ISO 27001 certification and follow GDPR for all customer data.\nSend your security questionnaire to our trust desk.',
-    '/about': 'About us\nDaniel Osei, Chief Compliance Officer.\nLaila Haddad, Chief Information Security Officer.\nPriit Tamm, CEO.' },
+    '/about': 'About us\nDaniel Osei, Chief Compliance Officer.\nPriit Tamm, CEO.\nWe are a team of 85.' },
     jobs: [['GRC Lead', 'Build our compliance program, prepare for ISO 27001 and answer customer security questionnaires.']],
-    people: [['Laila Haddad', 'Chief Information Security Officer', 'laila@quillstead.example', 'valid', 95], ['Daniel Osei', 'Chief Compliance Officer', 'daniel.osei@quillstead.example', 'valid', 91]] },
+    people: [['Daniel Osei', 'Chief Compliance Officer', 'daniel.osei@quillstead.example', 'valid', 91]] },
   Fernwick: { domain: 'fernwick.example', pages: {
-    '/': 'Fernwick | Clinical scheduling platform\nFernwick is a clinical scheduling platform for hospital groups.\nEnterprise customers run staffing for 40 sites on one calendar.',
-    '/security': 'Security\nFernwick supports HIPAA requirements and we are working towards SOC 2.\nReport issues through our responsible disclosure page.',
-    '/team': 'Team\nRhea Dsouza, Compliance Analyst.\nMarcus Lindqvist, Co-founder & CTO.\nIvy Chen, CEO.' },
+    '/': 'Fernwick | Clinical scheduling platform\nFernwick is a clinical scheduling platform for hospital groups.\nEnterprise customers run staffing for 40 sites on one calendar.\nWe are a team of 35.',
+    '/security': 'Security\nFernwick supports HIPAA requirements and we are working towards SOC 2.\nWe run on Google Cloud in two regions.',
+    '/team': 'Team\nRhea Dsouza, Head of Security.\nMarcus Lindqvist, Co-founder & CTO.\nIvy Chen, CEO.\nWe are a team of 35.' },
     jobs: [['Senior Security Engineer', 'Lead our security program and get us through our first SOC 2 audit.']],
-    people: [['Rhea Dsouza', 'Compliance Analyst', 'rhea@fernwick.example', 'valid', 93], ['Marcus Lindqvist', 'Co-founder & CTO', 'marcus@fernwick.example', 'accept_all', 81]] },
+    people: [['Rhea Dsouza', 'Head of Security', 'rhea@fernwick.example', 'valid', 93], ['Marcus Lindqvist', 'Co-founder & CTO', 'marcus@fernwick.example', 'valid', 88]] },
   Tallybrook: { domain: 'tallybrook.example', pages: {
     '/': 'Tallybrook | Revenue forecasting platform\nTallybrook is a revenue forecasting platform for SaaS finance teams.\nUsed by two Fortune 500 finance teams.',
-    '/security': 'Security\nEvery enterprise deal starts with a security review, so we publish our controls here.\nSOC 2 Type I is complete and Type II is in progress.',
+    '/security': 'Security\nTallybrook is SOC 2 Type II certified and our report is available on request.',
     '/about': 'Company\nGrace Adeyemi, CEO.' },
-    jobs: [['Enterprise Account Executive', 'Sell to enterprise finance leaders and guide them through security reviews and SOC 2 requests.']],
-    people: [['Grace Adeyemi', 'CEO', null]] },
+    people: [['Grace Adeyemi', 'CEO', 'grace@tallybrook.example', 'valid', 90]] },
   Oakmarrow: { domain: 'oakmarrow.example', pages: {
     '/': 'Oakmarrow | Developer analytics software\nOakmarrow is developer analytics software for engineering leaders.\nOur enterprise plan covers larger teams.',
-    '/trust': 'Trust center\nOur SOC 2 report is available through our Vanta trust center.\nThe security team answers questions within a day.',
+    '/trust': 'Trust center\nOur SOC 2 Type II report is available through our Vanta trust center.',
     '/about': 'About\nPetra Novak, Head of Security.\nOwen Blythe, CTO.' },
-    jobs: [['Security Operations Lead', 'Run our security program and keep SOC 2 evidence current.']],
     people: [['Petra Novak', 'Head of Security', 'petra@oakmarrow.example', 'valid', 92]] },
   Copperline: { domain: 'copperline.example', pages: {
     '/': 'Copperline | Field service software\nCopperline is field service software for plumbing and heating firms.\nBook jobs and send invoices from a phone.',
     '/about': 'About\nSam Whitlock, CEO.\nWe are a team of 30 in Leeds.' }, jobs: [['Customer Success Associate', 'Help plumbing firms set up their first schedule.']],
     g2: 'Copperline Reviews. Field service management software. Most reviewers work in small businesses.' },
   Saltmere: { domain: 'saltmere.example', pages: {
-    '/': 'Saltmere | Inventory planning platform\nSaltmere is an inventory planning platform for restaurants.\nPlan orders in minutes.', '/about': 'About\nNoor Aziz, CEO.' }, jobs: [['Product Designer', 'Design simple tools for busy kitchens.']], g2: 'Saltmere Reviews. Restaurant inventory software.' },
+    '/': 'Saltmere | Inventory planning platform\nSaltmere is an inventory planning platform for restaurants.\nPlan orders in minutes.', '/about': 'About\nNoor Aziz, CEO.' }, g2: 'Saltmere Reviews. Restaurant inventory software.' },
   Bramblecast: { domain: 'bramblecast.example', down: true, pages: {} },
   Wrenfield: { domain: 'wrenfield.example', pages: {
-    '/': 'Wrenfield | Research workspace\nWrenfield is a research workspace for product teams.\nWe are opening up to mid-market companies this year.',
-    '/privacy': 'Privacy\nWe comply with GDPR and delete data on request.', '/about': 'About\nHugo Martel, CTO.' }, jobs: [['Content Marketer', 'Write case studies and run our newsletter.']], g2: 'Wrenfield Reviews. User research software.' },
+    '/': 'Wrenfield | Research workspace\nWrenfield is a research workspace software for product teams.\nWe are opening up to mid-market companies this year.',
+    '/security': 'Security\nWe encrypt customer data and host everything on AWS.', '/about': 'About\nHugo Martel, CTO.' },
+    people: [['Hugo Martel', 'CTO', 'hugo@wrenfield.example', 'valid', 89]] },
   Larkspur: { domain: 'larkspur.example', pages: {
     '/': 'Larkspur | Claims automation platform\nLarkspur is a claims automation platform for insurers.\nOur enterprise customers process two million claims a year.',
-    '/security': 'Security and compliance\nWe are preparing for SOC 2 and ISO 27001 at the same time.\nOur security team reviews every vendor.',
-    '/about': 'Leadership\nElena Popescu, VP of Security.\nJonas Berg, CTO.\nAisha Rahman, CEO.' },
-    jobs: [['Compliance Operations Lead', 'Run evidence collection for SOC 2 and ISO 27001 across product and IT.']],
-    people: [['Elena Popescu', 'VP of Security', 'elena.popescu@larkspur.example', 'valid', 95]] },
+    '/security': 'Security and compliance\nWe are preparing for SOC 2 and ISO 27001 at the same time.\nOur platform runs on Azure.',
+    '/about': 'Leadership\nElena Popescu, VP of Security.\nAisha Rahman, CEO.' },
+    jobs: [['Compliance Operations Lead', 'Run evidence collection for SOC 2 and ISO 27001 across product and IT.']] },
   Vellichor: { domain: 'vellichor.example', pages: {
-    '/': 'Vellichor | Procurement workflow platform\nVellichor is a procurement workflow platform for large banks.', '/security': 'Security\nWe are preparing for SOC 2 this quarter.\nBuyers can request our latest penetration test.', '/about': 'About\nKofi Mensah, CTO.' },
+    '/': 'Vellichor | Procurement workflow platform\nVellichor is a procurement workflow platform for large banks.\nEnterprise customers sign in with SSO and audit logs.', '/security': 'Security\nWe are preparing for SOC 2 this quarter.\nThe platform runs on AWS.', '/about': 'About\nKofi Mensah, CTO.' },
     jobs: [['Information Security Manager', 'Own the security program, audit preparation and SOC 2.']], people: [['Kofi Mensah', 'CTO', 'kofi@vellichor.example', 'valid', 90]] },
 };
 /** Not in the news feed. Paste these into "Research websites" to try that path. */
@@ -85,11 +87,16 @@ export const demoItems = (): Item[] => [
 const firmBy = (domain: string) => Object.entries(FIRMS).find(([, f]) => f.domain === domain);
 export const demoDomain = (name: string) => FIRMS[name]?.domain ?? null;
 export const demoName = (domain: string) => firmBy(domain)?.[0] ?? null;
-export function demoPages(domain: string): Page[] {
-  const f = firmBy(domain)?.[1];
-  if (!f || f.down) throw new Error(f ? `${domain} did not respond` : `${domain} is not in the demo data. Try ${DEMO_EXTRA[0]}, or switch to live mode for real companies`);
-  return Object.entries(f.pages).map(([p, text]) => ({ url: `https://${domain}${p === '/' ? '' : p}`, title: text.split('\n')[0], text, links: [] }));
+/** One demo page, or an error like a real site gives. */
+export function demoPage(url: string): Page {
+  const u = new URL(url), f = firmBy(u.hostname)?.[1];
+  if (!f) throw new Error(`${u.hostname} is not in the demo data. Try ${DEMO_EXTRA[0]}, or switch to live mode for real companies`);
+  if (f.down) throw new Error(`${u.hostname} did not respond`);
+  const path = u.pathname.replace(/\/$/, '') || '/', text = f.pages[path];
+  if (!text) throw new Error(`${u.hostname} returned 404`);
+  return { url: `https://${u.hostname}${path === '/' ? '' : path}`, title: text.split('\n')[0], text, links: Object.keys(f.pages).filter((p) => p !== '/').map((p) => ({ href: `https://${u.hostname}${p}`, text: p.slice(1) })) };
 }
+export const demoPress = (name: string) => Object.values(FIRMS).flatMap((f) => f.press ?? []).filter(([, t]) => t.includes(name)).map(([url, text]) => ({ url, text }));
 export function demoJobs(domain: string): { url: string; jobs: Job[] } | null {
   const f = firmBy(domain)?.[1];
   return f?.jobs ? { url: `https://demo.example/greenhouse/${domain}`, jobs: f.jobs.map(([title, text], i) => ({ title, text, location: 'Remote', updated: ago(6 + i), url: `https://demo.example/greenhouse/${domain}/${i + 1}` })) } : null;

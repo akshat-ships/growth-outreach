@@ -1,38 +1,77 @@
-export const SIGNALS = ['security', 'compliance', 'enterprise', 'hiring'] as const;
+/**
+ * Rubric 2: six signals, 100 points (Session 2).
+ * 70+ qualifies, 40 to 69 goes to the Growth Lead, under 40 is dropped.
+ * Two facts end the assessment on their own: already certified, or not B2B SaaS.
+ */
+export const SIGNALS = ['enterprise_pressure', 'compliance_intent', 'growth', 'cert_gap', 'security_buyers', 'cloud_native'] as const;
 export type Signal = (typeof SIGNALS)[number];
-export type Ev = { signal: Signal; claim: string; strength: number; basis: 'page' | 'snippet' | 'inferred' | 'manual'; source: string; quote?: string };
-export type Verdict = 'fit' | 'not_fit' | 'more_research' | 'review';
-export type Stage2 = {
-  verdict: Verdict; total: number; threshold: number;
-  scores: Record<Signal, number>; reasons: string[]; competitor: string | null; sourcesRead: number;
+export const WEIGHT: Record<Signal, number> = { enterprise_pressure: 25, compliance_intent: 25, growth: 15, cert_gap: 15, security_buyers: 10, cloud_native: 10 };
+export const SIGNAL_NAME: Record<Signal, string> = {
+  enterprise_pressure: 'Enterprise buyer pressure', compliance_intent: 'Active compliance intent', growth: 'Growth momentum',
+  cert_gap: 'Certification gap', security_buyers: 'Security-sensitive buyers', cloud_native: 'Cloud-native stack',
 };
-// Evidence we only saw second-hand cannot carry a signal to its maximum.
-const CAP = { page: 3, manual: 3, snippet: 2, inferred: 1 } as const;
+export const SIGNAL_HELP: Record<Signal, string> = {
+  enterprise_pressure: 'Enterprise customers, an enterprise plan, security reviews, SSO or audit logs',
+  compliance_intent: 'Preparing for SOC 2 or ISO 27001, or hiring for compliance, GRC or security',
+  growth: 'Funded in the last 18 months, or hiring across several roles',
+  cert_gap: 'No security certification yet',
+  security_buyers: 'Sells to banks, insurers, healthcare, government or other regulated buyers',
+  cloud_native: 'A SaaS product running on AWS, Google Cloud or Azure',
+};
+
+export type Basis = 'page' | 'snippet' | 'inferred' | 'manual';
+export type Ev = { signal: Signal; strength: number; basis: Basis; claim: string; source: string; quote?: string };
+// Evidence only seen second-hand cannot carry a signal to its maximum.
+const CAP: Record<Basis, number> = { page: 3, manual: 3, snippet: 2, inferred: 1 };
+
+export type Tri = 'yes' | 'no' | 'unknown';
+export type Facts = {
+  b2b_saas?: { value: Tri; buyer?: string | null; quote?: string; url?: string };
+  certification?: { value: 'certified' | 'in_progress' | 'none' | 'unknown'; name?: string | null; quote?: string; url?: string; trust_page_read?: boolean };
+  stage?: { funding_stage?: string | null; open_roles?: number | null; enterprise_tier?: boolean | null; quote?: string; url?: string };
+  headcount?: { value: number | null; quote?: string; url?: string };
+  funded_months_ago?: number | null;
+};
+
+export type Verdict = 'qualify' | 'review' | 'drop';
+export type Stage2 = {
+  verdict: Verdict; total: number; points: Record<Signal, number>;
+  reasons: string[]; flags: string[]; stop: string | null; competitor: string | null;
+};
 const COMPETITORS = /\b(vanta|drata|secureframe|scrut automation|thoropass|sprinto)\b/i;
 
-/**
- * Stage 2 rubric. Each signal scores 0 to 3 from its strongest evidence.
- * Fit needs the threshold total, a real security or compliance signal (2+), and a reason to act now
- * (enterprise selling or relevant hiring). Thin research is never read as "not a fit".
- */
-export function stage2(ev: Ev[], sourcesRead: number, threshold = 5): Stage2 {
-  const scores = { security: 0, compliance: 0, enterprise: 0, hiring: 0 };
-  for (const e of ev) scores[e.signal] = Math.max(scores[e.signal], Math.min(e.strength, CAP[e.basis]));
-  const total = Object.values(scores).reduce((a, b) => a + b, 0);
-  const hit = ev.map((e) => `${e.claim} ${e.quote ?? ''}`.match(COMPETITORS)?.[1]).find(Boolean) ?? null;
-  const base = { total, threshold, scores, competitor: hit, sourcesRead };
-  const trust = Math.max(scores.security, scores.compliance);
-  const push = Math.max(scores.enterprise, scores.hiring);
+/** "Is stage known?" is answered by any one of: a named funding stage, five or more open roles, an enterprise tier. */
+export const stageKnown = (f: Facts) => !!(f.stage?.funding_stage || (f.stage?.open_roles ?? 0) >= 5 || f.stage?.enterprise_tier);
 
-  if (total >= threshold && trust >= 2 && push >= 1) {
-    if (hit) return { ...base, verdict: 'review', reasons: [`Meets the rubric, but already mentions ${hit}. Check whether they are in the market to switch.`] };
-    return { ...base, verdict: 'fit', reasons: [`Scores ${total} of 12 (needs ${threshold}) with a clear ${scores.security > scores.compliance ? 'security' : 'compliance'} signal.`] };
-  }
-  if (sourcesRead < 2) return { ...base, verdict: 'more_research', reasons: [`Only ${sourcesRead} source${sourcesRead === 1 ? '' : 's'} could be read, which is too little to judge.`] };
-  if (total === 0 || (trust === 0 && push <= 1)) return { ...base, verdict: 'not_fit', reasons: ['No visible security or compliance need in the sources read.'] };
-  const missing: string[] = [];
-  if (total < threshold) missing.push(`Scores ${total} of 12, below the ${threshold} needed.`);
-  if (trust < 2) missing.push('Security and compliance signals are weak.');
-  if (push < 1) missing.push('No sign of enterprise selling or relevant hiring.');
-  return { ...base, verdict: 'review', reasons: missing };
+export function stage2(ev: Ev[], f: Facts, o: { qualifyAt?: number; reviewAt?: number; pagesRead: number } = { pagesRead: 1 }): Stage2 {
+  const qualifyAt = o.qualifyAt ?? 70, reviewAt = o.reviewAt ?? 40;
+  const best = Object.fromEntries(SIGNALS.map((s) => [s, 0])) as Record<Signal, number>;
+  for (const e of ev) best[e.signal] = Math.max(best[e.signal], Math.min(e.strength, CAP[e.basis]));
+
+  // Facts the code can settle without a model.
+  const cert = f.certification?.value ?? 'unknown';
+  if (cert === 'none' || cert === 'in_progress') best.cert_gap = 3;
+  else if (cert === 'unknown') best.cert_gap = Math.max(best.cert_gap, 2);
+  if (f.funded_months_ago != null && f.funded_months_ago <= 18) best.growth = 3;
+  else if ((f.stage?.open_roles ?? 0) >= 10) best.growth = Math.max(best.growth, 2);
+
+  const points = Object.fromEntries(SIGNALS.map((s) => [s, Math.round((WEIGHT[s] * best[s]) / 3)])) as Record<Signal, number>;
+  const total = Object.values(points).reduce((a, b) => a + b, 0);
+  const competitor = ev.map((e) => `${e.claim} ${e.quote ?? ''}`.match(COMPETITORS)?.[1]).find(Boolean) ?? null;
+  const flags: string[] = [];
+  const base = { total, points, competitor, flags };
+
+  if (cert === 'certified') return { ...base, verdict: 'drop', stop: 'certified', reasons: [`Already certified${f.certification?.name ? ` (${f.certification.name})` : ''}.`] };
+  if (f.b2b_saas?.value === 'no') return { ...base, verdict: 'drop', stop: 'not_b2b', reasons: ['Does not sell software to businesses.'] };
+  if (o.pagesRead === 0) return { ...base, verdict: 'review', stop: null, reasons: ['The company website could not be read.'] };
+  if (cert === 'unknown') flags.push('No trust or security page was found, so it is treated as not certified.');
+  if (!stageKnown(f)) flags.push('Company stage could not be confirmed.');
+  if (competitor) flags.push(`Mentions ${competitor}, so it may already use a compliance tool.`);
+  if (f.b2b_saas?.value !== 'yes') return { ...base, verdict: 'review', stop: null, reasons: ['Could not confirm who buys the product.'] };
+
+  const line = `Scores ${total} of 100.`;
+  if (total >= qualifyAt && !competitor) return { ...base, verdict: 'qualify', stop: null, reasons: [line] };
+  if (total >= qualifyAt) return { ...base, verdict: 'review', stop: null, reasons: [`${line} Qualifies on points, but needs your look.`] };
+  if (total >= reviewAt) return { ...base, verdict: 'review', stop: null, reasons: [`${line} Between ${reviewAt} and ${qualifyAt - 1}, so it needs your look.`] };
+  return { ...base, verdict: 'drop', stop: null, reasons: [`${line} Under ${reviewAt}.`] };
 }

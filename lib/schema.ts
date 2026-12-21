@@ -1,6 +1,7 @@
 /** Idempotent schema. Constraints here enforce the rules the spec says must never be left to an agent. */
+export const VERSION = 2;
 export const SCHEMA = /* sql */ `
-create table if not exists meta (key text primary key, value jsonb not null);
+create extension if not exists vector;
 
 create table if not exists runs (
   id serial primary key,
@@ -23,6 +24,8 @@ create table if not exists companies (
   suppressed boolean not null default false,
   snooze_until timestamptz,
   stage1 jsonb, stage2 jsonb,
+  facts jsonb not null default '{}',
+  fetches int not null default 0,
   run_id int references runs(id),
   researched_at timestamptz,
   created_at timestamptz not null default now(),
@@ -48,7 +51,7 @@ create table if not exists candidates (
 create table if not exists evidence (
   id serial primary key,
   company_id int not null references companies(id),
-  signal text not null check (signal in ('security','compliance','enterprise','hiring')),
+  signal text not null check (signal in ('enterprise_pressure','compliance_intent','growth','cert_gap','security_buyers','cloud_native')),
   claim text not null, quote text not null default '',
   why text not null default '',
   job_title text,
@@ -77,6 +80,7 @@ create table if not exists contacts (
   source text not null, source_url text,
   selected boolean not null default false,
   email text, email_status text, email_score int, email_source text,
+  research jsonb,
   created_at timestamptz not null default now()
 );
 create unique index if not exists contacts_unique on contacts(company_id, lower(name));
@@ -87,18 +91,22 @@ create table if not exists messages (
   company_id int not null references companies(id),
   contact_id int references contacts(id),
   direction text not null check (direction in ('out','in')),
-  kind text not null check (kind in ('intro','follow_up','reply','slots','incoming')),
+  kind text not null check (kind in ('intro','follow_up','reply','slots','confirm','incoming')),
   subject text not null default '', body text not null,
   ai_subject text, ai_body text,
-  status text not null check (status in ('draft','approved','sending','sent','send_unknown','failed','discarded','received')),
+  status text not null check (status in ('draft','approved','sending','sent','send_unknown','failed','discarded','rejected','received')),
   approved_hash text, approved_at timestamptz,
+  approved_by text check (approved_by in ('person','agent')),
+  sent_to text,
   facts jsonb, analysis jsonb,
   dedupe text unique,
   provider_id text unique, thread_id text, rfc_id text,
   simulated boolean not null default false,
   at timestamptz not null default now(),
   -- an outgoing message can only leave draft with an approval recorded against its exact text
-  constraint approval_required check (direction = 'in' or status in ('draft','discarded') or approved_hash is not null)
+  constraint approval_required check (direction = 'in' or status in ('draft','discarded','rejected') or approved_hash is not null),
+  -- the agent may answer replies and follow up, but every first email needs a person's approval
+  constraint person_approves_intro check (kind <> 'intro' or status in ('draft','discarded','rejected') or approved_by = 'person')
 );
 
 create table if not exists reviews (
@@ -120,7 +128,7 @@ create table if not exists meetings (
   status text not null check (status in ('proposing','agreed','booked','cancelled')),
   offered jsonb not null default '[]',
   start_at timestamptz, end_at timestamptz, block_until timestamptz,
-  event_id text, event_link text, simulated boolean not null default false,
+  event_id text, event_link text, meet_link text, simulated boolean not null default false,
   created_at timestamptz not null default now(),
   constraint thirty_minutes check (start_at is null or end_at = start_at + interval '30 minutes'),
   constraint gap_after check (start_at is null or block_until > end_at),
@@ -152,23 +160,65 @@ create table if not exists crm_log (
   at timestamptz not null default now()
 );
 
-create table if not exists preferences (
+-- Fixed rules: things that must hold every time. Never learned from past drafts.
+create table if not exists rules (
   id serial primary key,
-  key text not null unique,
-  category text not null, rule text not null,
-  state text not null check (state in ('watching','active','off')),
-  origin text not null check (origin in ('brief','learned','manual')),
-  value jsonb not null default '{}',
-  updated_at timestamptz not null default now()
+  kind text not null check (kind in ('instruction','avoid')),
+  text text not null,
+  on_ boolean not null default true,
+  origin text not null check (origin in ('brief','manual')),
+  created_at timestamptz not null default now(),
+  unique (kind, text)
 );
-create table if not exists edits (
+
+-- Session 3: one usable correction = what the system wrote, what the person sent, and the situation it applies to.
+create table if not exists corrections (
   id serial primary key,
   message_id int not null unique references messages(id),
   company_id int not null references companies(id),
-  before text not null, after text not null,
-  changed real not null,
-  observations jsonb not null default '[]',
+  segment text not null,
+  stage text, industry text, signals text[] not null default '{}', trigger_ text,
+  situation text not null,
+  before text not null, after text,
+  outcome text not null check (outcome in ('approved','edited','rejected')),
+  score real not null check (score between 0 and 100),
+  changes jsonb not null default '[]',
+  why text not null default '',
+  reply text check (reply in ('positive','negative')),
+  embedding vector(1536),
+  tsv tsvector generated always as (to_tsvector('english', situation || ' ' || why)) stored,
   at timestamptz not null default now()
+);
+create index if not exists corrections_tsv on corrections using gin (tsv);
+create index if not exists corrections_segment on corrections (segment, at);
+
+-- What went wrong, kept so it can be seen and learned from.
+create table if not exists mistakes (
+  id serial primary key,
+  company_id int references companies(id),
+  kind text not null check (kind in ('rejected_draft','wrong_contact','bounce','bad_reply','escalation','guardrail','qualification_override','failed_step')),
+  summary text not null, detail text not null default '',
+  learned text,
+  payload jsonb not null default '{}',
+  at timestamptz not null default now()
+);
+create index if not exists mistakes_at on mistakes (at desc);
+
+-- Session 4: the state object the agent carries between replies. Fields are fixed before any conversation.
+create table if not exists agent_state (
+  company_id int primary key references companies(id),
+  reply_status text not null default 'no_reply' check (reply_status in ('no_reply','interested','maybe','not_interested','out_of_office','unclear')),
+  calendar_checked boolean not null default false,
+  times_proposed jsonb not null default '[]',
+  times_rejected jsonb not null default '[]',
+  reply_round int not null default 0,
+  meeting_status text not null default 'unscheduled' check (meeting_status in ('unscheduled','pending_confirmation','confirmed')),
+  crm_logged boolean not null default false,
+  follow_ups int not null default 0,
+  agent_emails int not null default 0,
+  last_action text,
+  escalated text,
+  updated_at timestamptz not null default now()
 );
 
 create table if not exists tasks (

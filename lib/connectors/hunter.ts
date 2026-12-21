@@ -3,7 +3,8 @@ import { api } from './http';
 
 export type HunterPerson = { name: string; title: string; email: string; status: string; score: number | null; provenance: string | null };
 const h = () => ({ headers: { 'X-API-KEY': keys.hunter() }, label: 'Hunter' });
-const TITLES = ['Chief Compliance Officer', 'Head of Compliance', 'Security Officer', 'Chief Information Security Officer', 'Head of Security', 'CTO', 'CEO'];
+// The four rungs of the decision-maker ladder.
+const TITLES = ['CISO', 'Head of Security', 'Head of Compliance', 'Head of IT', 'Director of Infrastructure', 'CTO', 'VP Engineering', 'Founder', 'CEO'];
 
 /** People at the company who hold one of the target roles, as listed by Hunter. One credit per 10 results. */
 export async function hunterPeople(domain: string): Promise<HunterPerson[]> {

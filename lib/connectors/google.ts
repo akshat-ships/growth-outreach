@@ -96,12 +96,18 @@ export async function calendarCreate(e: { id: string; start: Date; end: Date; ti
   const a = await auth('the call cannot be booked');
   const body = { id: e.id, summary: e.title, description: e.description, start: { dateTime: e.start.toISOString(), timeZone: 'Asia/Kolkata' }, end: { dateTime: e.end.toISOString(), timeZone: 'Asia/Kolkata' },
     attendees: [{ email: e.attendee }], conferenceData: { createRequest: { requestId: e.id, conferenceSolutionKey: { type: 'hangoutsMeet' } } } };
+  const out = (r: any) => ({ id: r.id as string, link: r.htmlLink as string, meet: (r.hangoutLink ?? r.conferenceData?.entryPoints?.find((p: any) => p.entryPointType === 'video')?.uri ?? null) as string | null });
   try {
-    const r = await api(`${CAL}/calendars/primary/events?sendUpdates=all&conferenceDataVersion=1`, { label: 'Google Calendar', method: 'POST', safe: false, headers: a.headers, body: JSON.stringify(body) });
-    return { id: r.id as string, link: r.htmlLink as string };
+    return out(await api(`${CAL}/calendars/primary/events?sendUpdates=all&conferenceDataVersion=1`, { label: 'Google Calendar', method: 'POST', safe: false, headers: a.headers, body: JSON.stringify(body) }));
   } catch (x) {
     if (!(x instanceof HttpError && x.status === 409)) throw x;
-    const r = await api(`${CAL}/calendars/primary/events/${e.id}`, { label: 'Google Calendar', headers: a.headers });
-    return { id: r.id as string, link: r.htmlLink as string };
+    return out(await api(`${CAL}/calendars/primary/events/${e.id}`, { label: 'Google Calendar', headers: a.headers }));
   }
+}
+/** Move a booked call. Google emails the attendee the new time. Safe to repeat. */
+export async function calendarMove(id: string, start: Date, end: Date) {
+  const a = await auth('the call cannot be moved');
+  const r = await api(`${CAL}/calendars/primary/events/${id}?sendUpdates=all`, { label: 'Google Calendar', method: 'PATCH', safe: true, headers: a.headers,
+    body: JSON.stringify({ start: { dateTime: start.toISOString(), timeZone: 'Asia/Kolkata' }, end: { dateTime: end.toISOString(), timeZone: 'Asia/Kolkata' } }) });
+  return { id: r.id as string, link: r.htmlLink as string, meet: (r.hangoutLink ?? null) as string | null };
 }

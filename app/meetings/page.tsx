@@ -1,11 +1,38 @@
+import { CalendarCheck, Clock, Video } from 'lucide-react';
 import { q } from '@/lib/db';
 import { settings } from '@/lib/settings';
 import { fmtSlot } from '@/lib/rules/slots';
-import { CompanyLink, Head, Out, StatusText } from '@/components/ui';
+import { CompanyLink, day, Empty, Out, PageHeader, StatusBadge } from '@/components/app/bits';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
+export const metadata = { title: 'Meetings' };
 export default async function Meetings() {
-  const rows = await q(`select m.*, c.name, c.status cstatus, p.name pname, p.title ptitle, p.email, p.email_status from meetings m join companies c on c.id=m.company_id left join contacts p on p.id=m.contact_id where m.status <> 'cancelled' order by m.start_at nulls last, m.id`);
-  const booked = rows.filter((m) => m.start_at), open = rows.filter((m) => !m.start_at), s = await settings();
-  return <><Head title="Meetings">Calls are 30 minutes, on weekdays from 10:00 AM to 6:00 PM IST, with at least {s.gapMinutes} minutes between them.</Head>
-    <section><h2>Booked</h2>{booked.length ? <div className="scroll"><table className="ledger"><thead><tr><th>When</th><th>Company</th><th>Attendee</th><th>Invitation</th></tr></thead><tbody>{booked.map((m) => <tr key={m.id}><td className="num"><strong>{fmtSlot(m.start_at)}</strong></td><td><CompanyLink id={m.company_id} name={m.name} /></td><td>{m.pname}<div className="small soft">{m.ptitle}<br />{m.email}</div></td><td>{m.status === 'agreed' ? 'Agreed, being booked' : m.simulated ? 'Simulated' : <Out href={m.event_link}>Sent, open in Google Calendar</Out>}</td></tr>)}</tbody></table></div> : <div className="empty"><p>No calls booked yet. When someone is interested, open times are drafted for you to approve.</p></div>}</section>
-    <section><h2>Agreeing a time</h2>{open.length ? <div className="scroll"><table className="ledger"><thead><tr><th>Company</th><th>Times offered</th><th>Status</th></tr></thead><tbody>{open.map((m) => <tr key={m.id}><td><CompanyLink id={m.company_id} name={m.name} /><div className="small soft">{m.pname}</div></td><td className="num small">{m.offered.map((o: string) => <div key={o}>{fmtSlot(o)}</div>)}</td><td><StatusText s={m.cstatus} /></td></tr>)}</tbody></table></div> : <p className="soft">No times are being discussed.</p>}</section></>;
+  const [booked, open, s] = await Promise.all([
+    q(`select m.*, c.name, p.name pname, p.title ptitle, p.email from meetings m join companies c on c.id=m.company_id left join contacts p on p.id=m.contact_id where m.status='booked' order by m.start_at`),
+    q(`select c.id, c.name, c.status, s.times_proposed, s.reply_round, p.name pname from agent_state s join companies c on c.id=s.company_id left join contacts p on p.company_id=c.id and p.selected
+       where c.status in ('interested','meeting_scheduling') and jsonb_array_length(s.times_proposed) > 0 order by s.updated_at desc`), settings()]);
+  const now = Date.now(), next = booked.filter((m) => +new Date(m.start_at) > now), past = booked.filter((m) => +new Date(m.start_at) <= now);
+  return <>
+    <PageHeader title="Meetings">Introductory calls are 30 minutes, on weekdays between 10:00 AM and 6:00 PM IST, with at least {s.gapMinutes} minutes between them. The agent books them on your Google Calendar with a Meet link.</PageHeader>
+    <Card className="mb-6">
+      <CardHeader><div><CardTitle>Upcoming</CardTitle><CardDescription>{next.length} booked</CardDescription></div></CardHeader>
+      {next.length ? <ul className="divide-y divide-border">{next.map((m) => <li key={m.id} className="flex flex-wrap items-center gap-4 px-4 py-3.5">
+        <div className="grid w-14 shrink-0 place-items-center rounded-md border border-success/25 bg-success-soft py-1.5 text-success"><span className="text-[11px] font-semibold">{day(m.start_at).split(' ')[0]}</span><span className="text-lg font-bold leading-tight tnum">{day(m.start_at).split(' ')[1]}</span><span className="text-[10px] font-semibold">{day(m.start_at).split(' ')[2]}</span></div>
+        <div className="min-w-0 flex-1"><CompanyLink id={m.company_id} name={m.name} /><div className="text-[13px] text-muted-foreground">{m.pname}, {m.ptitle}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-3 text-[13px]"><span className="inline-flex items-center gap-1"><Clock className="size-3.5" />{fmtSlot(m.start_at).split(', ')[1]}</span>
+            {m.meet_link ? <Out href={m.meet_link} className="inline-flex items-center gap-1"><Video className="size-3.5" />Google Meet</Out> : m.simulated ? <Badge tone="outline">Simulated</Badge> : null}
+            {m.event_link && <Out href={m.event_link}>Open in Calendar</Out>}</div></div></li>)}</ul>
+        : <Empty icon={CalendarCheck} title="No calls booked yet">When someone agrees a time, the agent books it and it shows here.</Empty>}
+    </Card>
+    <Card className="mb-6">
+      <CardHeader><div><CardTitle>Agreeing a time</CardTitle><CardDescription>The agent offers times and keeps going until both sides agree, up to {s.maxRounds} rounds.</CardDescription></div></CardHeader>
+      {open.length ? <Table><TableHeader><TableRow><TableHead>Company</TableHead><TableHead>Times offered</TableHead><TableHead>Round</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+        <TableBody>{open.map((c) => <TableRow key={c.id}><TableCell><CompanyLink id={c.id} name={c.name} /><div className="text-xs text-muted-foreground">{c.pname}</div></TableCell>
+          <TableCell className="text-[13px] tnum">{c.times_proposed.map((t: string) => <div key={t}>{fmtSlot(t)}</div>)}</TableCell><TableCell className="tnum">{c.reply_round} of {s.maxRounds}</TableCell><TableCell><StatusBadge s={c.status} /></TableCell></TableRow>)}</TableBody></Table>
+        : <Empty icon={Clock} title="No times being discussed" />}
+    </Card>
+    {past.length > 0 && <Card><CardHeader><CardTitle>Past calls</CardTitle></CardHeader><ul className="divide-y divide-border">{past.map((m) => <li key={m.id} className="flex justify-between gap-3 px-4 py-2.5 text-[13px]"><CompanyLink id={m.company_id} name={m.name} /><span className="text-muted-foreground tnum">{fmtSlot(m.start_at)}</span></li>)}</ul></Card>}
+  </>;
 }

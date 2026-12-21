@@ -5,15 +5,15 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { COOKIE, issue, needsSetup, open, same, valid } from '@/lib/auth';
 import { isDemo, keys, Permanent } from '@/lib/config';
-import { j, one, q } from '@/lib/db';
+import { one, q } from '@/lib/db';
 import { saveSettings, settings } from '@/lib/settings';
 import { requireScraper } from '@/lib/connectors/github';
 import { drain, retry, startRun, wakeScraper } from '@/lib/orchestrator';
-import { approve, discard, draftIntro, draftReply, markSent, re, stopContact } from '@/lib/agents/outreach';
+import { approve, draftReply, markSent, reject, stopContact } from '@/lib/agents/outreach';
 import { addContactByHand, choose } from '@/lib/agents/contact';
 import { addManualEvidence } from '@/lib/agents/research';
-import { agree, proposeSlots } from '@/lib/agents/scheduling';
-import { receive } from '@/lib/agents/reply';
+import { offerTimes, receive } from '@/lib/agents/agent';
+import { overrule } from '@/lib/agents/qualification';
 import { company, enqueue, log, resolveReviews, setStatus, thread } from '@/lib/agents/memory';
 import { disconnectGoogle } from '@/lib/connectors/google';
 import { prepareHubspot } from '@/lib/connectors/hubspot';
@@ -21,6 +21,7 @@ import { testAccounts } from '@/lib/doctor';
 import { SIGNALS } from '@/lib/rules/stage2';
 import { toDomain } from '@/lib/rules/domain';
 import { istDay } from '@/lib/rules/slots';
+import { re } from '@/lib/agents/outreach';
 
 const str = (f: FormData, k: string, max = 20000) => String(f.get(k) ?? '').trim().slice(0, max);
 const num = (f: FormData, k: string) => { const n = Number(f.get(k)); if (!Number.isInteger(n) || n < 1) throw new Permanent('That item no longer exists'); return n; };
@@ -45,6 +46,7 @@ export async function login(f: FormData) {
   redirect('/');
 }
 
+/* Discovery and research */
 export const startDiscovery = async () => run(async () => { requireScraper(); await startRun('manual', istDay()); return `Discovery started${await wakeScraper()}`; });
 export const researchSites = async (f: FormData) => run(async () => {
   const raw = str(f, 'sites').split(/[\s,;]+/).filter(Boolean), ok = [...new Set(raw.map(toDomain).filter((d): d is string => !!d))];
@@ -52,75 +54,11 @@ export const researchSites = async (f: FormData) => run(async () => {
   if (ok.length > 25) throw new Permanent('Add up to 25 websites at a time');
   requireScraper();
   await startRun('websites', istDay(), ok);
-  const how = await wakeScraper();
-  const bad = raw.length - raw.filter(toDomain).length;
+  const how = await wakeScraper(), bad = raw.length - raw.filter(toDomain).length;
   return `Researching ${ok.length} ${ok.length === 1 ? 'company' : 'companies'}${bad ? `. ${bad} entries were not websites` : ''}${how}`;
 });
 export const rerun = async (f: FormData) => run(async () => { requireScraper(); const id = num(f, 'company'); await enqueue('company.research', { companyId: id }, { companyId: id }); return `Research queued again${await wakeScraper()}`; });
 export const retryTasks = async (f: FormData) => run(async () => { const n = await retry(f.get('task') ? [num(f, 'task')] : 'blocked'); return `Retried ${n}${await wakeScraper()}`; });
-
-export const saveDraftAction = async (f: FormData) => run(async () => {
-  const id = num(f, 'message'), subject = str(f, 'subject', 300), body = str(f, 'body').replace(/\r\n/g, '\n');
-  if (f.get('do') === 'discard') { await discard(id); return 'Draft discarded'; }
-  if (f.get('do') === 'save') {
-    const r = await q(`update messages set subject=$2, body=$3 where id=$1 and status='draft' returning id`, [id, subject, body]);
-    if (!r.length) throw new Permanent('This email is no longer a draft');
-    return 'Changes saved. Not sent yet';
-  }
-  await approve(id, subject, body);
-  return isDemo() ? 'Approved. Sending is simulated in demo mode' : 'Approved and on its way';
-});
-export const rewrite = async (f: FormData) => run(async () => { await draftIntro(num(f, 'company')); return 'New draft ready'; });
-export const writeReply = async (f: FormData) => run(async () => {
-  const id = num(f, 'company'), text = str(f, 'text');
-  if (!text) throw new Permanent('Write something first');
-  if ((await company(id)).suppressed) throw new Permanent('They asked not to be contacted');
-  await draftReply(id, text, 'reply', `hand:${id}:${Date.now()}`, { byHand: true });
-  await resolveReviews(id, ['question', 'ambiguous', 'booked_reply', 'alt_contact'], 'You wrote a reply');
-  if ((await company(id)).status === 'needs_review') await setStatus(id, 'replied', 'You are answering', 'You', 'person');
-  return 'Reply added to drafts. Approve it there to send';
-});
-export const confirmSent = async (f: FormData) => run(async () => {
-  const id = num(f, 'message'), c = num(f, 'company');
-  if (f.get('went') === 'yes') await markSent(id, { id: null, threadId: null });
-  else await q(`update messages set status='draft', approved_hash=null where id=$1 and status='send_unknown'`, [id]);
-  await resolveReviews(c, ['send_unknown'], f.get('went') === 'yes' ? 'It was sent' : 'It was not sent');
-  return f.get('went') === 'yes' ? 'Marked as sent' : 'Back in drafts, ready to approve again';
-});
-
-export const decide = async (f: FormData) => run(async () => {
-  const id = num(f, 'company'), what = str(f, 'do'), c = await company(id);
-  switch (what) {
-    case 'qualify': await setStatus(id, 'icp_qualified', 'You approved it as a fit', 'You', 'person'); await resolveReviews(id, ['qualification'], 'Approved as a fit'); await enqueue('contact.find', { companyId: id }, { companyId: id }); return `${c.name} approved. Finding the right contact`;
-    case 'not_fit': await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); await setStatus(id, 'not_a_fit', 'You marked it as not a fit', 'You', 'person'); await resolveReviews(id, null, 'Not a fit'); return `${c.name} marked as not a fit`;
-    case 'interested': await q('update companies set suppressed=false where id=$1', [id]); await setStatus(id, 'interested', 'You read the reply as interested', 'You', 'person'); await resolveReviews(id, null, 'Read as interested'); await enqueue('schedule.propose', { companyId: id }, { companyId: id }); return 'Finding open times';
-    case 'declined': await stopContact(id, 'You read the reply as a no', 'You', 'person'); return 'Closed. No more emails will be sent';
-    case 'other_times': await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); await resolveReviews(id, ['meeting_time', 'ambiguous'], 'Offering other times'); { const last = (await one(`select offered from meetings where company_id=$1 and status='proposing'`, [id]))?.offered?.at(-1); await proposeSlots(id, { note: 'Thanks for getting back to me.', near: last ? new Date(+new Date(last) + 864e5) : undefined }); } return 'New times are in drafts';
-    case 'dismiss': await q(`update reviews set resolved_at=now(), resolution='Dismissed' where id=$1`, [num(f, 'review')]); return 'Dismissed';
-    default: throw new Permanent('Unknown choice');
-  }
-});
-export const acceptTime = async (f: FormData) => run(async () => {
-  const id = num(f, 'company'), r = await one(`select payload from reviews where company_id=$1 and kind='meeting_time' and resolved_at is null`, [id]);
-  if (!r) throw new Permanent('That request was already handled');
-  await agree(id, new Date(r.payload.start));
-  return 'Accepted. Booking the call';
-});
-export const cancelMeeting = async (f: FormData) => run(async () => {
-  const id = num(f, 'company');
-  await q(`update meetings set status='cancelled' where company_id=$1 and status in ('agreed','booked')`, [id]);
-  await setStatus(id, 'needs_review', 'You marked the call as cancelled', 'You', 'person');
-  await log('Scheduling', 'Call marked as cancelled', { companyId: id, by: 'person' });
-  return isDemo() ? 'Call cancelled' : 'Marked as cancelled here. Delete the event in Google Calendar to tell the attendee';
-});
-
-export const pickContact = async (f: FormData) => run(async () => { const id = num(f, 'company'); if (await one(`select 1 from messages where company_id=$1 and status='sent'`, [id])) throw new Permanent('An email already went to the current contact'); return choose(id, num(f, 'contact'), null, 'person'); });
-export const addContact = async (f: FormData) => run(async () => {
-  const p = { name: str(f, 'name', 80), title: str(f, 'title', 120), email: str(f, 'email', 200).toLowerCase() };
-  if (!p.name || !p.title || !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(p.email)) throw new Permanent('Enter a name, job title and valid email');
-  await addContactByHand(num(f, 'company'), p);
-  return `${p.name} is now the contact`;
-});
 export const addEvidence = async (f: FormData) => run(async () => {
   const signal = str(f, 'signal'), url = str(f, 'url', 1000), claim = str(f, 'claim', 300);
   if (!(SIGNALS as readonly string[]).includes(signal) || !claim) throw new Permanent('Choose a signal and say what you found');
@@ -129,39 +67,124 @@ export const addEvidence = async (f: FormData) => run(async () => {
   return 'Evidence added. Scoring again';
 });
 
+/* The human gate on the first email */
+export const reviewDraft = async (f: FormData) => run(async () => {
+  const id = num(f, 'message'), subject = str(f, 'subject', 300), body = str(f, 'body').replace(/\r\n/g, '\n'), what = str(f, 'do');
+  if (what === 'reject') { await reject(id, str(f, 'reason', 500)); return 'Rejected. A new draft is being written with your reason'; }
+  if (what === 'save') {
+    if (!(await q(`update messages set subject=$2, body=$3 where id=$1 and status='draft' returning id`, [id, subject, body])).length) throw new Permanent('This email is no longer a draft');
+    return 'Changes saved. Not sent yet';
+  }
+  await approve(id, subject, body);
+  return (await settings()).testInbox ? 'Approved. Sending to your test inbox' : isDemo() ? 'Approved. Sending is simulated in demo mode' : 'Approved and on its way';
+});
+export const writeReply = async (f: FormData) => run(async () => {
+  const id = num(f, 'company'), text = str(f, 'text');
+  if (!text) throw new Permanent('Write something first');
+  if ((await company(id)).suppressed) throw new Permanent('They asked not to be contacted');
+  await draftReply(id, text, `hand:${id}:${Date.now()}`, { byHand: true });
+  await resolveReviews(id, null, 'You wrote a reply');
+  return 'Reply added to Review. Approve it there to send';
+});
+export const confirmSent = async (f: FormData) => run(async () => {
+  const id = num(f, 'message'), c = num(f, 'company');
+  if (f.get('went') === 'yes') await markSent(id, { id: null, threadId: null });
+  else await q(`update messages set status=case when approved_by='person' then 'draft' else 'failed' end, approved_hash=case when approved_by='person' then null else approved_hash end where id=$1 and status='send_unknown'`, [id]);
+  await resolveReviews(c, ['send_unknown'], f.get('went') === 'yes' ? 'It was sent' : 'It was not sent');
+  return f.get('went') === 'yes' ? 'Marked as sent' : 'Marked as not sent';
+});
+
+/* Escalations */
+export const decide = async (f: FormData) => run(async () => {
+  const id = num(f, 'company'), what = str(f, 'do'), c = await company(id);
+  switch (what) {
+    case 'qualify':
+      await overrule(id, 'qualify'); await setStatus(id, 'icp_qualified', 'You approved it as a fit', 'You', 'person');
+      await resolveReviews(id, ['qualification'], 'Approved as a fit'); await enqueue('contact.find', { companyId: id }, { companyId: id });
+      return `${c.name} approved. Finding the right contact`;
+    case 'not_fit':
+      await overrule(id, 'drop'); await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]);
+      await setStatus(id, 'not_a_fit', 'You marked it as not a fit', 'You', 'person'); await resolveReviews(id, null, 'Not a fit');
+      return `${c.name} marked as not a fit`;
+    case 'interested':
+      await q('update companies set suppressed=false where id=$1', [id]);
+      if (c.status === 'rejected') await setStatus(id, 'interested', 'You reopened it', 'You', 'person');
+      await resolveReviews(id, null, 'Read as interested');
+      return offerTimes(id);
+    case 'declined': await stopContact(id, 'You closed it', 'You', 'person'); return 'Closed. No more emails will be sent';
+    case 'close': await stopContact(id, 'You closed it after no answer', 'You', 'person'); return 'Closed';
+    case 'dismiss': await q(`update reviews set resolved_at=now(), resolution='Dismissed' where id=$1`, [num(f, 'review')]); return 'Dismissed';
+    default: throw new Permanent('Unknown choice');
+  }
+});
+export const cancelMeeting = async (f: FormData) => run(async () => {
+  const id = num(f, 'company');
+  await q(`update meetings set status='cancelled' where company_id=$1 and status in ('agreed','booked')`, [id]);
+  await q(`update agent_state set meeting_status='unscheduled' where company_id=$1`, [id]);
+  await setStatus(id, 'needs_review', 'You marked the call as cancelled', 'You', 'person');
+  await log('Scheduling', 'Call marked as cancelled', { companyId: id, by: 'person' });
+  return isDemo() ? 'Call cancelled' : 'Marked as cancelled here. Delete the event in Google Calendar to tell the attendee';
+});
+
+/* Contacts */
+export const pickContact = async (f: FormData) => run(async () => {
+  const id = num(f, 'company');
+  if (await one(`select 1 from messages where company_id=$1 and status='sent'`, [id])) throw new Permanent('An email already went to the current contact');
+  return choose(id, num(f, 'contact'), null, 'person');
+});
+export const addContact = async (f: FormData) => run(async () => {
+  const p = { name: str(f, 'name', 80), title: str(f, 'title', 120), email: str(f, 'email', 200).toLowerCase() };
+  if (!p.name || !p.title || !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(p.email)) throw new Permanent('Enter a name, job title and valid email');
+  await addContactByHand(num(f, 'company'), p);
+  return `${p.name} is now the contact`;
+});
+
+/* Demo only: play the prospect */
 export const simulateReply = async (f: FormData) => run(async () => {
   if (!isDemo()) throw new Permanent('Only available in demo mode');
   const id = num(f, 'company'), body = str(f, 'body', 4000);
   if (!body) throw new Permanent('Write a reply first');
-  if (!(await one(`select 1 from messages where company_id=$1 and status='sent'`, [id]))) throw new Permanent('Approve an email to them first');
+  if (!(await one(`select 1 from messages where company_id=$1 and status='sent'`, [id]))) throw new Permanent('Approve the first email to them first');
   await receive(id, { subject: re((await thread(id))[0]?.subject), body, providerId: `demo-in-${id}-${Date.now()}`, threadId: `demo-${id}`, simulated: true });
-  return 'Reply delivered to the demo inbox';
+  return 'Reply delivered. The agent is answering';
 });
 
-export const savePreference = async (f: FormData) => run(async () => {
+/* Learning */
+export const editRule = async (f: FormData) => run(async () => {
   const what = str(f, 'do');
   if (what === 'add') {
-    const rule = str(f, 'rule', 200), avoid = f.get('type') === 'avoid';
-    if (!rule) throw new Permanent('Write the preference first');
-    await q(`insert into preferences(key,category,rule,state,origin,value) values($1,$2,$3,'active','manual',$4)`, [`manual:${Date.now()}`, avoid ? 'Phrases to avoid' : 'Tone', avoid ? `Never write "${rule}".` : rule, j(avoid ? { phrase: rule } : {})]);
-    return 'Preference added';
+    const text = str(f, 'text', 200), kind = f.get('kind') === 'avoid' ? 'avoid' : 'instruction';
+    if (!text) throw new Permanent('Write the rule first');
+    await q(`insert into rules(kind,text,origin) values($1,$2,'manual') on conflict do nothing`, [kind, text]);
+    return 'Rule added. It applies to every draft from now on';
   }
   const id = num(f, 'id');
-  if (what === 'delete') { await q(`delete from preferences where id=$1 and origin='manual'`, [id]); return 'Preference deleted'; }
-  if (what === 'on' || what === 'off') { await q('update preferences set state=$2, updated_at=now() where id=$1', [id, what === 'on' ? 'active' : 'off']); return what === 'on' ? 'Now applied to new drafts' : 'No longer applied'; }
-  const words = f.get('max_words') ? int(f, 'max_words', 4, 300) : null;
-  await q(`update preferences set rule=$2, value = value || $3, updated_at=now() where id=$1`, [id, str(f, 'rule', 300), j(words ? { max_words: words } : {})]);
-  return 'Preference saved';
+  if (what === 'delete') { await q(`delete from rules where id=$1`, [id]); return 'Rule deleted'; }
+  await q('update rules set on_ = not on_ where id=$1', [id]);
+  return 'Rule updated';
+});
+export const forgetCorrection = async (f: FormData) => run(async () => {
+  await q('delete from corrections where id=$1', [num(f, 'id')]);
+  return 'Forgotten. Future drafts will not see it';
 });
 
+/* Settings */
 export const saveSettingsAction = async (f: FormData) => run(async () => {
   const days = str(f, 'followUpDays').split(/[\s,]+/).filter(Boolean).map(Number);
-  if (days.some((d) => !Number.isInteger(d) || d < 1 || d > 60) || days.length > 6) throw new Permanent('Follow-up waits are working days from 1 to 60, up to 6 of them');
+  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 1 || d > 60) || days.length > 6) throw new Permanent('Follow-up waits are working days from 1 to 60, up to 6 of them');
   const facts = str(f, 'productFacts').split('\n').map((x) => x.trim()).filter(Boolean);
-  await saveSettings({ ...(await settings()), senderName: str(f, 'senderName', 80) || 'Growth Lead', senderTitle: str(f, 'senderTitle', 120), optOut: str(f, 'optOut', 200), followUpDays: days, productFacts: facts,
-    gapMinutes: int(f, 'gapMinutes', 15, 240), leadHours: int(f, 'leadHours', 1, 168), shortlistSize: int(f, 'shortlistSize', 1, 50), learnAfter: int(f, 'learnAfter', 1, 20), minScore: int(f, 'minScore', 3, 12), oooDefaultDays: int(f, 'oooDefaultDays', 1, 30) });
+  if (!facts.length) throw new Permanent('Add at least one approved product fact');
+  const inbox = str(f, 'testInbox', 200).toLowerCase();
+  if (inbox && !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(inbox)) throw new Permanent('The test inbox is not a valid email');
+  const qualifyAt = int(f, 'qualifyAt', 1, 100), reviewAt = int(f, 'reviewAt', 0, 99);
+  if (reviewAt >= qualifyAt) throw new Permanent('The review score must be below the qualify score');
+  await saveSettings({ senderName: str(f, 'senderName', 80) || 'Growth Lead', senderTitle: str(f, 'senderTitle', 120), optOut: str(f, 'optOut', 200), followUpDays: days, productFacts: facts,
+    gapMinutes: int(f, 'gapMinutes', 15, 240), leadHours: int(f, 'leadHours', 1, 168), shortlistSize: int(f, 'shortlistSize', 1, 50), qualifyAt, reviewAt,
+    maxRounds: int(f, 'maxRounds', 1, 20), maxAgentEmails: int(f, 'maxAgentEmails', 1, 30), minDrafts: int(f, 'minDrafts', 1, 100), flagAbove: int(f, 'flagAbove', 1, 100),
+    oooDefaultDays: int(f, 'oooDefaultDays', 1, 30), testInbox: inbox, autonomous: f.get('autonomous') === 'on' });
   return 'Settings saved';
 });
+export const toggleAgent = async () => run(async () => { const s = await settings(); await saveSettings({ autonomous: !s.autonomous }); return s.autonomous ? 'Agent paused. Replies will come to you' : 'Agent running'; });
 export const googleOff = async () => run(async () => { await disconnectGoogle(); return 'Google disconnected'; });
 export const hubspotFields = async () => run(async () => { if (!keys.hubspot()) throw new Permanent('Add HUBSPOT_TOKEN first'); await prepareHubspot(); return 'Fields added to HubSpot'; });
 export const checkAccounts = async () => run(async () => { const r = await testAccounts(), bad = r.filter((x) => !x.ok).length; return bad ? `!${bad} of ${r.length} checks did not pass` : 'Every account works'; });

@@ -1,7 +1,7 @@
 import type { NextConfig } from 'next';
 const config: NextConfig = {
-  serverExternalPackages: ['@electric-sql/pglite', 'pg'],
-  outputFileTracingIncludes: { '/**': ['./node_modules/@electric-sql/pglite/dist/*'] },
+  serverExternalPackages: ['@electric-sql/pglite', '@electric-sql/pglite-pgvector', 'pg'],
+  outputFileTracingIncludes: { '/**': ['./node_modules/@electric-sql/pglite/dist/*', './node_modules/@electric-sql/pglite-pgvector/dist/*'] },
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: [

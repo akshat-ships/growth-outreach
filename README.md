@@ -1,20 +1,25 @@
-# Growth Ops
+# Growth Engine
 
-Ten agents that find, qualify and contact prospects for Sprinto, with the Growth Lead approving every email. Next.js, TypeScript and Postgres.
+Sprinto's outbound engine. It finds companies that just raised money, checks them against the course rubrics, finds the right person, and writes a first email. After you approve that email, the agent handles everything else on its own (replies, follow-ups, objections, agreeing a time) until a 30-minute Google Meet call is on your calendar. You only see first emails and escalations.
 
-## Run it
-
-Needs Node 20.9 or newer.
-
-```bash
-npm install
-cp .env.example .env
-npm run dev        # http://localhost:3000
+```
+Discovery ──> Research ──> Qualify ──> Contact ──> First email ──> YOU APPROVE
+ (GitHub)     evidence map   Rubric 2     Rubric 3    from evidence       │
+                                                      + past corrections  ▼
+       Booked <── book() <── offer / check times <── agent reads reply ──┘
+          │                                          │  maybe: answers from approved facts
+          ▼                                          │  no: closes it, no reply: 3 follow-ups
+       HubSpot (one record, never duplicated)        └─ anything unsafe: escalates to you
 ```
 
-It starts in **demo mode**: fictional companies, a simulated inbox, calendar and CRM, and built-in rules instead of an AI model. Press **Start discovery**, approve a draft, then open that company and use **Try a reply**. The database is created in `.data/`, so there is nothing else to install. Delete `.data/demo` to start over.
+## Try it in two minutes
 
-`npm test` runs the rules, the full demo flow, and live mode against stand-in servers.
+```bash
+npm ci
+npm run dev        # http://localhost:3000, demo mode with fictional companies
+```
+
+On Overview, press **Start discovery**. Approve a first email in **Review**, open the company and go to its **Conversation** tab, then use **Reply as the prospect** to watch the agent answer, offer times and book the call. Nothing leaves your computer in demo mode.
 
 ## Go live
 
@@ -22,86 +27,89 @@ It starts in **demo mode**: fictional companies, a simulated inbox, calendar and
 npm run setup
 ```
 
-This asks for each key below, checks it, saves it to `.env` and can copy the ones GitHub needs. Run it again any time to add what you skipped. To do it by hand, set these in `.env` and restart. Use **Settings > Test accounts** before the first run.
+It asks for each key in turn, checks it with the service, and saves it to `.env` (mode 600). Keys are never stored anywhere else unless you allow setup to copy them into GitHub's encrypted secrets.
 
-| Setting | For | Where to get it |
+| Key | Used for | Where to get it |
 |---|---|---|
-| `APP_MODE=live`, `APP_PASSWORD`, `APP_SECRET` | Required. `APP_SECRET` encrypts the Google sign-in | `openssl rand -hex 32` |
-| `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` and `OPENAI_MODEL` | Reading, writing, classifying | The provider's console |
-| `SERPER_API_KEY` | Dealroom, G2, Indeed, Wellfound, people search | serper.dev |
-| `HUNTER_API_KEY` | Contacts and emails | hunter.io/api-keys |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Gmail and Calendar | Google Cloud console, see below |
-| `DATABASE_URL`, `GH_REPO`, `GH_TOKEN` | Scraping on GitHub Actions | See below |
-| `HUBSPOT_TOKEN` | CRM | A HubSpot private app, see below |
+| `DATABASE_URL` | Everything | Supabase > Connect > **Session pooler** string |
+| `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Reading pages, scoring, writing, reading replies, choosing the agent's next step | DeepSeek or ISOQUANT dashboard. Any OpenAI-compatible API works. |
+| `OPENAI_API_KEY` *(optional)* | Matching past corrections by meaning | platform.openai.com. Without it, matching is by wording. |
+| `SERPER_API_KEY` | G2, job posts, Dealroom, contact research | serper.dev |
+| `HUNTER_API_KEY` | Finding and verifying work emails | hunter.io |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Gmail (send and read replies) and Calendar (free/busy, booking, Meet links) | Google Cloud console, web client |
+| `HUBSPOT_TOKEN` | The CRM record | HubSpot private app |
+| `GH_REPO`, `GH_TOKEN` | Starting the scraper from the app | GitHub fine-grained token, Actions read and write |
+| `APP_PASSWORD`, `APP_SECRET`, `CRON_SECRET` | Sign-in and the agent's wake-up call | Made by setup |
 
-A missing account blocks only the steps that need it. They wait, and **Try again** resumes them. Live mode never simulates anything.
+### Deploy
 
-**GitHub Actions.** Live scraping runs in `.github/workflows/scrape.yml`, weekdays at 8:00 AM IST, and whenever you press Start discovery, Research these or Research again. It collects and reads sources, then scores, finds contacts and writes drafts, so they are ready when you open the app. It never sends email, books calls or writes to the CRM.
+1. **Supabase**: create a project and copy the session pooler connection string. Tables are created on first start.
+2. **Vercel**: import the repository. Add every line of `.env` as an environment variable, with `APP_MODE=live` and `APP_URL` set to your Vercel address.
+3. **Google**: add `<APP_URL>/api/google/callback` as a redirect URI, then go to Settings in the app and choose **Connect**.
+4. **GitHub**, under *Settings > Secrets and variables > Actions*:
+   - Secrets: `DATABASE_URL`, `AI_API_KEY`, `OPENAI_API_KEY`, `SERPER_API_KEY`, `HUNTER_API_KEY`, `CRON_SECRET`
+   - Variables: `AI_BASE_URL`, `AI_MODEL`, `APP_URL`
 
-1. Push this project to a **private** GitHub repository. The schedule only works from the default branch.
-2. Create a hosted Postgres database. GitHub can't reach the built-in one on your computer. Put its address in `DATABASE_URL`, both in `.env` and on GitHub.
-3. On GitHub, under *Settings > Secrets and variables > Actions*, add the secrets `DATABASE_URL`, `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`), `SERPER_API_KEY` and `HUNTER_API_KEY`. Add `ANTHROPIC_MODEL` or `OPENAI_MODEL` as *variables* if you use them.
-4. Create a fine-grained token for this one repository with *Actions: Read and write*. Set it as `GH_TOKEN` in `.env`, with `GH_REPO=owner/name`.
+   `npm run setup` can set all of these for you if the `gh` tool is signed in.
+5. While you test, set **Test inbox** in Settings. Every email then goes to you instead of prospects.
 
-Scheduled runs can start late when GitHub is busy. A backup at 8:23 covers a dropped run and does nothing otherwise. Runs use your GitHub Actions minutes. Set `SCRAPE_WITH=app` to scrape inside the app instead.
+### The two workflows
 
-**Google.** Enable the Gmail and Calendar APIs, create an OAuth client of type *Web application*, and add the redirect URI `<APP_URL>/api/google/callback`. Then press **Connect Google** in Settings. While the consent screen is in *Testing*, Google expires the sign-in after about 7 days; an *Internal* Workspace app avoids that. Only threads this app started are read.
+- `scrape.yml` runs discovery and company research on weekdays at 8:00 AM IST, and whenever you press Start discovery. Reading websites runs here rather than on Vercel.
+- `agent.yml` calls `/api/cron/tick` every 15 minutes. That call checks Gmail for replies, lets the agent act, and sends follow-ups that are due. It's needed because Vercel's free plan runs its own cron only once a day.
 
-**HubSpot.** The private app needs read and write for companies and contacts, plus `crm.schemas.companies.write`. Press **Add fields to HubSpot** once. The brief doesn't say which CRM Sprinto uses. To use another, replace `lib/connectors/hubspot.ts`; the agent in `lib/agents/crm.ts` stays the same.
+Actions minutes are free on public repositories. On a private repository, the 15-minute schedule uses roughly 2,900 of the free 2,000 minutes a month, so either change the schedule to every 30 minutes or expect a small bill. The repository contains no keys either way, but a private repository also hides the workflow logs.
 
-## Deploy to Vercel
+## How it decides
 
-Add the settings above plus `DATABASE_URL` (any hosted Postgres) and `CRON_SECRET`, and set `APP_URL` to the deployed address. Discovery is scheduled by GitHub Actions, not Vercel. `vercel.json` only adds a weekday check for replies and follow-ups.
+**Rubric 1 (discovery)** keeps Series A to C B2B SaaS companies. More recent funding wins ties, up to 18 months back.
 
-Replies and follow-ups are checked while the dashboard is open. To check them around the clock, have any scheduler call `/api/cron/tick` every few minutes with the header `Authorization: Bearer <CRON_SECRET>`. When you run the app on your own computer, it does these checks itself as long as it is running.
+**Rubric 2 (qualification)** gives 100 points across six signals: enterprise pressure 25, compliance intent 25, growth 15, certification gap 15, security buyers 10, cloud native 10. A score of 70 or more qualifies, 40 to 69 comes to you, and under 40 is dropped. A company that is already certified, or not B2B, stops early. Evidence only counts with a quote that was found on the page. A quote read on the page counts fully, a search snippet counts less, and an inference counts least.
 
-## How it fits together
+**The evidence map** reads the homepage first, then up to 4 more pages, each one only to answer a question that's still open (for example "Already certified?" leads to /security and /trust).
 
-```
-discovery -> research -> qualification -> contact -> draft -> [you approve] -> send
-                                                                                |
-      CRM <- booked call <- [time agreed] <- scheduling <- reply management <---+
-                           learning studies every approved edit
-```
+**Rubric 3 (contact)** climbs a fixed ladder:
+1. Security or compliance lead
+2. IT or infrastructure lead
+3. CTO or VP Engineering
+4. Founder or CEO
 
-| Agent | File |
+Below 50 people, it goes straight to the CTO or founder. If nobody is found, it asks you. It never uses LinkedIn.
+
+## The agent
+
+After the first email, the agent carries a state object for each company: reply status, calendar checked, times on offer, round, meeting status, CRM logged, and follow-ups sent. For each reply, the model picks one tool as JSON. The code checks that choice and runs it, for up to 8 steps.
+
+| Reply | What happens |
 |---|---|
-| 1 Discovery | `lib/agents/discovery.ts` |
-| 2 Company research | `lib/agents/research.ts` |
-| 3 ICP qualification | `lib/agents/qualification.ts`, rubric in `lib/rules/stage2.ts` |
-| 4 Contact discovery | `lib/agents/contact.ts`, role order in `lib/rules/poc.ts` |
-| 5 Database and memory | `lib/agents/memory.ts`, `lib/schema.ts` |
-| 6 Outreach | `lib/agents/outreach.ts` |
-| 7 Reply management | `lib/agents/reply.ts` |
-| 8 Scheduling | `lib/agents/scheduling.ts`, rules in `lib/rules/slots.ts` |
-| 9 CRM operations | `lib/agents/crm.ts` |
-| 10 Feedback and learning | `lib/agents/learning.ts` |
-| Orchestrator | `lib/orchestrator.ts`: a queue in Postgres with retries and stop points |
-| Scraping job | `scripts/scrape.ts`, run by `.github/workflows/scrape.yml` |
+| Interested | Offers 3 free times: weekdays, 10 AM to 6 PM IST, never back to back |
+| Suggests a time | Checks the calendar. If free, it books and sends a Meet invite. If not, it offers the nearest free times |
+| None of these work | Offers new times, up to 5 rounds |
+| Maybe, or a question | Answers from the approved product facts only and asks for a call. A question the facts don't cover goes to you |
+| Not interested, or stop | Closes politely, records the no, and never writes again |
+| Out of office | Waits until they're back |
+| No reply | Follow-ups after 3, 7 and 14 working days, then hands over to you |
 
-The model reads and writes. Ordinary code decides. Scores, contact order, statuses and calendar rules are plain functions with tests, and these are enforced where an agent can't get around them:
+**Guardrails.** Every email the agent writes is checked before it's sent: no links, prices, discounts, percentages, guarantees or placeholders, under 180 words, and nothing from your avoid list. An email that fails is held for you instead. You can pause the agent in Settings, and it never retries a send after a failure, so nobody gets the same email twice.
 
-- **No email without approval.** The database rejects an outgoing message with no approval recorded, and the send step refuses text that differs from what was approved.
-- **Evidence must be real.** A quote that isn't found word for word in the source is dropped.
-- **Call rules.** 30 minutes, weekdays, 10 to 6 IST and never back-to-back are database constraints.
-- **No double sends.** If Gmail doesn't confirm, the app asks you to check and does not retry.
+**Escalations** (the only things that come to you): an unclear reply, a question outside the approved facts, a guardrail hold, too many rounds or agent emails, a bounce, or no contact found.
 
-## Choices the brief left open
+## The feedback loop
 
-- Follow-ups go out after 4 and then 7 working days, two at most, each with your approval.
-- A company fits at 5 of 12, with at least one clear security or compliance signal and some enterprise or hiring evidence.
-- Companies that already use Vanta, Drata or similar go to you, not straight to outreach.
-- VP or Director of Compliance or Security counts as equivalent to Head of; CISO counts as Security Officer.
-- An edit becomes a writing rule after you make it for three different companies.
+Every first email you approve, edit or reject is stored as a correction. Each correction records the situation (contact role, stage, industry, signals), what the engine wrote, what you sent, and why. The next draft for a similar company is shown the five closest corrections, found by combining word search with meaning search. Later, each correction is also marked with whether the email got a yes or a no.
 
-All but the role mapping and competitor rule can be changed in Settings.
+**Learning** shows the disagreement score: how much you change drafts, from 0 to 100, by contact role and week. It also holds the corrections library and the fixed rules.
 
-## Known limits
+**Mistakes** lists everything that went wrong, in one place: rejected drafts, wrong contacts, bounces, negative replies, guardrail holds, rubric overrules and failed steps. It also shows what the engine does with each kind.
 
-- Some sites block or limit GitHub's servers. Each run lists the sources it could not read, on the Discovery page and in the workflow log. The app does not try to get around a block.
-- Dealroom, G2, Indeed and Wellfound are read through search results, not opened. That evidence is marked, and can't reach full strength. Paste anything better by hand on the company page.
-- A reply sent as a new email, not in the thread, is not picked up.
-- Public holidays are not known to the app. Block them on your calendar and they will not be offered.
-- Cancelling a call here frees the slot but doesn't delete the Google event.
-- If the server dies in the moment between creating a HubSpot note and recording it, that note can appear twice.
-- Cold email and contact data are regulated (CAN-SPAM, GDPR, India's DPDP Act). Have someone qualified check your use, including whether a postal address is needed in the footer.
+## Develop
+
+```bash
+npm test           # 94 tests, using an in-memory database and mocked services
+npx tsc --noEmit
+npm run build
+```
+
+Stack: Next.js 16, TypeScript, Tailwind v4, shadcn/ui components, Postgres with pgvector (Supabase in production, PGlite locally).
+
+Prospect data (company pages, names, emails and replies) is sent to the AI provider you configure.

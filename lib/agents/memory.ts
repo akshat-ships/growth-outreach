@@ -6,15 +6,15 @@ import { canMove, STATUS, type Status } from '../rules/status';
 export type Company = {
   id: number; name: string; domain: string; website: string; description: string | null; category: string | null;
   stage: string | null; stage_verified: boolean; status: Status; status_reason: string | null; suppressed: boolean;
-  snooze_until: Date | null; stage1: any; stage2: any; run_id: number | null; researched_at: Date | null; created_at: Date; updated_at: Date;
+  snooze_until: Date | null; stage1: any; stage2: any; facts: any; fetches: number; run_id: number | null; researched_at: Date | null; created_at: Date; updated_at: Date;
 };
 export type Contact = {
   id: number; company_id: number; name: string; title: string; rank: number | null; role: string | null; rationale: string;
-  source: string; source_url: string | null; selected: boolean; email: string | null; email_status: string | null; email_score: number | null; email_source: string | null;
+  source: string; source_url: string | null; selected: boolean; email: string | null; email_status: string | null; email_score: number | null; email_source: string | null; research: any;
 };
 export type Message = {
-  id: number; company_id: number; contact_id: number | null; direction: 'in' | 'out'; kind: 'intro' | 'follow_up' | 'reply' | 'slots' | 'incoming';
-  subject: string; body: string; ai_subject: string | null; ai_body: string | null; status: string; approved_hash: string | null; approved_at: Date | null;
+  id: number; company_id: number; contact_id: number | null; direction: 'in' | 'out'; kind: 'intro' | 'follow_up' | 'reply' | 'slots' | 'confirm' | 'incoming';
+  subject: string; body: string; ai_subject: string | null; ai_body: string | null; status: string; approved_hash: string | null; approved_at: Date | null; approved_by: 'person' | 'agent' | null; sent_to: string | null;
   facts: any; analysis: any; provider_id: string | null; thread_id: string | null; rfc_id: string | null; simulated: boolean; at: Date;
 };
 
