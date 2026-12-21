@@ -41,7 +41,13 @@ async function main() {
   console.log(`Finished ${done} steps`);
   for (const s of sum) console.log(`  ${s.type}: ${s.n} ${s.status}`);
   const bad = sum.filter((s) => s.status === 'failed' || s.status === 'blocked').reduce((a, s) => a + s.n, 0);
-  if (bad) { console.log(`::error::${bad} steps could not finish. The reasons are on the Today page in the app.`); process.exitCode = 1; }
+  if (bad) {
+    // The reason, not the company: errors name the service and what it said, never who was being looked up.
+    const why = await q<{ type: string; error: string; n: number }>(`select type, coalesce(error, 'no reason recorded') error, count(*)::int n from tasks
+      where finished_at >= $1 and type = any($2) and status in ('failed','blocked') group by 1, 2 order by 3 desc limit 5`, [began, types]);
+    for (const w of why) console.log(`::error::${w.type} (${w.n}): ${w.error.replace(/postgres(ql)?:\/\/\S+/g, 'the database').slice(0, 300)}`);
+    console.log(`::error::${bad} steps could not finish. They also wait under Needs you on Overview in the app.`); process.exitCode = 1;
+  }
 }
 
 main().catch((e) => { console.log(`::error::${String((e as Error).message).replace(/postgres(ql)?:\/\/\S+/g, 'the database')}`); process.exitCode = 1; }).finally(() => closeDb().catch(() => {}));
