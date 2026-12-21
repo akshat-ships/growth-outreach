@@ -26,7 +26,7 @@ export async function upsertCompany(knownId: string | null, domain: string, prop
     if (id) { await call(`/crm/v3/objects/companies/${id}`, 'PATCH', { properties: props }, true); return id; }
     return (await call('/crm/v3/objects/companies', 'POST', { properties: { ...props, domain } })).id;
   } catch (e) {
-    if (e instanceof HttpError && e.status === 400 && /growth_ops_/.test(e.message)) throw new Permanent('HubSpot is missing the Growth Ops fields. Press "Add fields to HubSpot" in Settings.');
+    if (e instanceof HttpError && e.status === 400 && /growth_ops_/.test(e.message)) throw new Permanent('HubSpot is missing the Growth Engine fields. On the CRM sync page, press "Add Growth Engine fields to HubSpot"; that also retries these updates.');
     throw e;
   }
 }

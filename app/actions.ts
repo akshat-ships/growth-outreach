@@ -186,5 +186,13 @@ export const saveSettingsAction = async (f: FormData) => run(async () => {
 });
 export const toggleAgent = async () => run(async () => { const s = await settings(); await saveSettings({ autonomous: !s.autonomous }); return s.autonomous ? 'Agent paused. Replies will come to you' : 'Agent running'; });
 export const googleOff = async () => run(async () => { await disconnectGoogle(); return 'Google disconnected'; });
-export const hubspotFields = async () => run(async () => { if (!keys.hubspot()) throw new Permanent('Add HUBSPOT_TOKEN first'); await prepareHubspot(); return 'Fields added to HubSpot'; });
+export const hubspotFields = async () => run(async () => {
+  if (!keys.hubspot()) throw new Permanent('Add HUBSPOT_TOKEN first');
+  await prepareHubspot();
+  // Updates that failed for want of these fields can go through now.
+  const failed = (await q<{ id: number }>(`select id from tasks where type='crm.sync' and status in ('failed','blocked')`)).map((t) => t.id);
+  const n = failed.length ? await retry(failed) : 0;
+  if (failed.length) await q(`update reviews set resolved_at=now(), resolution='Retried after adding HubSpot fields' where resolved_at is null and (payload->>'taskId')::int = any($1)`, [failed]);
+  return `Fields added to HubSpot${n ? `. Retrying ${n} CRM ${n === 1 ? 'update' : 'updates'}` : ''}`;
+});
 export const checkAccounts = async () => run(async () => { const r = await testAccounts(), bad = r.filter((x) => !x.ok).length; return bad ? `!${bad} of ${r.length} checks did not pass` : 'Every account works'; });
