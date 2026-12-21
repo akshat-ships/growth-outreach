@@ -13,6 +13,18 @@ async function pace() {
 }
 
 /**
+ * Reasoning models (DeepSeek on ISOQUANT) spend output tokens thinking before they answer, which can
+ * leave the answer empty. AI_REASONING_EFFORT turns that down; on ISOQUANT it defaults to "none", as in
+ * the knowledge engine. A provider that rejects the field is asked again without it.
+ */
+let effortOk = true;
+const effort = () => {
+  const set = (process.env.AI_REASONING_EFFORT ?? '').trim();
+  if (set) return set === 'default' ? '' : set;
+  return keys.aiBase().includes('isoquant.ai') ? 'none' : '';
+};
+
+/**
  * One structured call to the configured OpenAI-compatible model.
  * JSON mode only promises JSON, not the right shape, so the answer is checked against the schema
  * and the model gets one chance to fix it.
@@ -24,23 +36,36 @@ export async function ask<T extends z.ZodType>(schema: T, system: string, user: 
     { role: 'system', content: `${system}\n\n${GUARD}\n\nAnswer with one json object only, matching this JSON Schema exactly. Use null where a field has no value:\n${JSON.stringify(js)}` },
     { role: 'user', content: user },
   ];
+  let budget = maxTokens;
   for (let attempt = 0; ; attempt++) {
     await pace();
     let r: any;
+    const call = (withEffort: boolean) => api(`${keys.aiBase()}/chat/completions`, {
+      label: 'AI model', method: 'POST', safe: true, timeoutMs: 150_000,
+      headers: { authorization: `Bearer ${keys.aiKey()}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: keys.aiModel(), messages, response_format: { type: 'json_object' }, max_tokens: budget, temperature: 0.3,
+        ...(withEffort ? { reasoning_effort: effort() } : {}) }),
+    });
     try {
-      r = await api(`${keys.aiBase()}/chat/completions`, {
-        label: 'AI model', method: 'POST', safe: true, timeoutMs: 150_000,
-        headers: { authorization: `Bearer ${keys.aiKey()}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: keys.aiModel(), messages, response_format: { type: 'json_object' }, max_tokens: maxTokens, temperature: 0.3 }),
-      });
+      const withEffort = effortOk && !!effort();
+      try { r = await call(withEffort); } catch (e) {
+        if (!(withEffort && e instanceof HttpError && e.status === 400)) throw e;
+        r = await call(false); effortOk = false; // this provider doesn't take reasoning_effort
+      }
     } catch (e) {
-      if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw new NotConnected('AI model', 'the key was refused');
+      if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw new NotConnected('AI model', `the key was refused (${e.status} from ${keys.aiBase()}, model ${keys.aiModel()})`);
+      if (e instanceof HttpError && e.status === 404) throw new NotConnected('AI model', `${keys.aiBase()} has no model called ${keys.aiModel()}. Check AI_BASE_URL and AI_MODEL`);
       if (e instanceof HttpError && e.status === 402) throw new Permanent('The AI account has run out of credit');
       throw e;
     }
     const c = r.choices?.[0];
     const text = String(c?.message?.content ?? '').trim();
     let problem: string;
+    if (c?.finish_reason === 'length' && !text && c?.message?.reasoning_content) {
+      // All the budget went on thinking: same question, more room.
+      if (attempt >= 1) throw new Error('The AI model spent its whole answer on thinking. Set AI_REASONING_EFFORT=none or raise the budget.');
+      budget = Math.min(budget * 2, 16000); continue;
+    }
     if (c?.finish_reason === 'length') problem = 'Your answer was cut off. Answer more briefly.';
     else if (!text) problem = 'Your answer was empty. Answer with the json object.';
     else {
