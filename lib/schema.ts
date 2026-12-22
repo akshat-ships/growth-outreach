@@ -276,6 +276,8 @@ create table if not exists ai_usage (
   at timestamptz not null default now()
 );
 create index if not exists ai_usage_company on ai_usage(company_id);
+-- Whether the website was matched against the news story, not only by name.
+alter table companies add column if not exists site_checked boolean not null default false;
 -- Articles discovery has already dealt with, so each run spends its time on new ones.
 create table if not exists articles_read (key text primary key, at timestamptz not null default now());
 -- Evals: realistic replies with the right answer known, run against the same reading and rules as live email.

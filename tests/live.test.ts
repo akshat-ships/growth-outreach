@@ -19,6 +19,7 @@ let aiCalls = 0, garbleNext = false;
 function ai(body: any): any {
   const sys: string = body.messages[0].content, u: string = body.messages[1].content, all = body.messages.map((m: any) => m.content).join('\n');
   if (sys.includes('funding news')) return { companies: [{ index: 0, company: 'Acme', b2b_software: 'yes', category: 'billing software' }, { index: 0, company: 'Ghostco', b2b_software: 'yes', category: 'x' }] };
+  if (sys.includes('A news story is about one company')) return { id: +(u.match(/id="(\d+)" url="https:\/\/acme\.com/)?.[1] ?? 0) || null, sells_audit_readiness: false, reason: 'r' };
   if (sys.includes('sells software to businesses, using only')) return { b2b_software: 'yes', category: 'billing software', description: 'Acme makes billing software.' };
   if (sys.includes('You research companies')) {
     const sec = u.match(/<source id="(\d+)" type="Company website" url="[^"]*security">/);

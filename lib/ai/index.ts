@@ -29,6 +29,14 @@ export type SiteRead = z.infer<typeof Site>;
 export const classifySite = (name: string, text: string): Promise<SiteRead> => useRules() ? Promise.resolve(rules.classifySite(text)) :
   ask(Site, 'Decide whether this company sells software to businesses, using only its website text. Use "unclear" when the text does not settle it. The category is 2 to 5 words. The description is one plain sentence.\nExample: {"b2b_software":"yes","category":"contract review software","description":"Acme makes contract review software for legal teams."}', `Company: ${name}\n${fence('source', '', text.slice(0, 8000))}`, 800);
 
+const Pick = z.object({ id: n(z.number()), sells_audit_readiness: z.boolean(), reason: z.string() });
+/** Which of several websites belongs to the company in a news story. Many companies share a name. */
+export const pickSite = (name: string, story: string, sites: { id: number; url: string; text: string }[]): Promise<z.infer<typeof Pick>> =>
+  ask(Pick, `A news story is about one company. Several websites have a similar name. Say which one is that company's official site by comparing what the story says it does with what each site says it does. Many unrelated companies share a name, so a matching name alone is not enough: an agency, a shop, a city, a parked or for-sale domain or a company in another business is wrong. If none clearly does what the story describes, id is null.
+sells_audit_readiness is true only when the company in the story sells software whose main purpose is getting other companies through SOC 2 or ISO 27001 (like Vanta, Drata or Sprinto).
+Example: {"id":2,"sells_audit_readiness":false,"reason":"Both describe AI assistants for teams"}`,
+    `Company: ${name}\n${fence('source', 'type="story"', story.slice(0, 3000))}\n${sites.map((x) => fence('source', `id="${x.id}" url="${x.url}"`, x.text.slice(0, 1500))).join('\n')}`, 500);
+
 /* ---------- Company research: the evidence map ---------- */
 export type Doc = { id: number; source: string; url: string; text: string; basis: 'page' | 'snippet' };
 const Quote = { doc: n(z.number()), quote: n(z.string()) };
