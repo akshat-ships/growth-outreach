@@ -31,7 +31,7 @@ export async function retrieve(sit: Situation, limit = 5): Promise<(Example & { 
   const terms = [...new Set(sit.text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])].slice(0, 30).join(' | ');
   const vec = usesEmbeddings() ? await embed(sit.text).catch(() => null) : null;
   const rows = await q(`
-    with c as (select * from corrections where segment = $1 and at > now() - interval '180 days'),
+    with c as (select * from corrections where segment = $1 and before not ilike 're:%' /* first emails learn from first emails, not from replies */ and at > now() - interval '180 days'),
     w as (select id, ts_rank(tsv, to_tsquery('english', $2)) s from c where $2 <> '' and tsv @@ to_tsquery('english', $2)),
     m as (select id, 1 - (embedding <=> $3::vector) s from c where $3::text is not null and embedding is not null),
     ranked as (

@@ -1,21 +1,13 @@
 'use client';
-import { useActionState, useEffect, useMemo, useRef, useState } from 'react';
+import { useActionState, useMemo, useRef, useState } from 'react';
 import { CalendarCheck, Clock, Globe, Loader2, Video } from 'lucide-react';
 import { bookTime } from '../actions';
 import { cn } from '@/lib/utils';
-
-const IST = 'Asia/Kolkata';
-const fmt = (d: string, tz: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...o }).format(new Date(d));
-const dayKey = (d: string, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date(d));
-const time = (d: string, tz: string) => new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(new Date(d)).replace(/\u202f/g, ' '); // Node and browsers use different spaces here
-const long = (d: string, tz: string) => `${fmt(d, tz, { weekday: 'long', day: 'numeric', month: 'long' })}, ${time(d, tz)}`;
-const zone = (tz: string) => (tz === IST ? 'India time' : tz.split('/').at(-1)!.replace(/_/g, ' ') + ' time');
+import { dayKey, fmt, IST, long, time, useZone, zone } from './zone';
 
 type P = { token: string; times: string[]; asked: string | null; booked: { start: string; meet: string | null } | null; first: string; host: string; hostTitle: string };
 export function Picker({ token, times, asked, booked, first, host, hostTitle }: P) {
-  const [tz, setTz] = useState(IST), [mine, setMine] = useState(IST), [moving, setMoving] = useState(false);
-  // Times start in India time, as in the email, then switch to the visitor's own clock once the browser says what it is.
-  useEffect(() => { const z = Intl.DateTimeFormat().resolvedOptions().timeZone; if (z && z !== 'Asia/Calcutta') { setMine(z); setTz(z); } }, []);
+  const { tz, setTz, mine } = useZone(), [moving, setMoving] = useState(false);
   const open = asked && times.includes(asked) ? asked : null, gone = !!asked && !open && !booked;
   const [pick, setPick] = useState<string | null>(open);
   const days = useMemo(() => { const g = new Map<string, string[]>(); for (const t of times) { const k = dayKey(t, tz); g.set(k, [...(g.get(k) ?? []), t]); } return [...g]; }, [times, tz]);
@@ -31,6 +23,10 @@ export function Picker({ token, times, asked, booked, first, host, hostTitle }: 
     <p className="mt-3 text-lg font-semibold">{long(booked.start, tz)}</p>
     <p className="text-muted-foreground">{zone(tz)}{tz !== IST && ` (${time(booked.start, IST)} India time)`}, 30 minutes with {host}</p>
     <p className="mt-4 text-muted-foreground">The calendar invite is on its way to your inbox.</p>
+    {open && open !== booked.start && <form action={act} className="mt-5 grid gap-3 rounded-lg border border-border bg-muted/50 p-4">
+      <input type="hidden" name="token" value={token} /><input type="hidden" name="time" value={open} />
+      <p>You just chose <b>{long(open, tz)}</b>. Move the call there?</p>{state?.problem && <p role="alert" className="font-medium text-destructive">{state.problem}</p>}
+      <div><button disabled={busy} className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-lg border border-input bg-card px-5 font-semibold hover:bg-muted disabled:opacity-50">{busy && <Loader2 className="size-4 animate-spin" aria-hidden />}Move the call</button></div></form>}
     <div className="mt-6 flex flex-wrap gap-3">
       {booked.meet && <a href={booked.meet} className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 font-semibold text-white hover:bg-primary/90"><Video className="size-4" aria-hidden />Open Google Meet</a>}
       {times.length > 0 && <button onClick={() => { setMoving(true); setPick(null); }} className="h-11 cursor-pointer rounded-lg border border-input bg-card px-5 font-semibold hover:bg-muted">Change the time</button>}

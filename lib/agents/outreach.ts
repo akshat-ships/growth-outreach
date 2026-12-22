@@ -72,6 +72,10 @@ export async function approve(messageId: number, subject: string, body: string) 
     await log('Outreach', `You approved the ${LABEL[m.kind]} to ${p.name}${m.ai_body && m.ai_body !== body ? ', with edits' : ''}`, { companyId: c.id, by: 'person' });
     await enqueue('outreach.send', { messageId }, { companyId: c.id });
     if (m.ai_body) await enqueue('learning.capture', { messageId }, { companyId: c.id });
+    if (m.kind !== 'intro') { // you answered them, so the question to you is settled and follow-ups can run again
+      await resolveReviews(c.id, ['maybe', 'question', 'ambiguous', 'stalled', 'guardrail'], 'You approved a reply');
+      if (c.status === 'needs_review') await setStatus(c.id, 'replied', 'You answered them', 'You', 'person');
+    }
   });
 }
 

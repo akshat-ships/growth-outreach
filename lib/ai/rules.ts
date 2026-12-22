@@ -132,7 +132,7 @@ function time(t: string): number | null {
 export function readReply(i: ReplyInput): ReplyRead {
   const t = i.text.trim(), bare = t.replace(/[^\w\s]/g, '').trim().toLowerCase();
   const r = (intent: ReplyRead['intent'], confidence: number, summary: string, x: Partial<ReplyRead> = {}): ReplyRead =>
-    ({ intent, confidence, summary, return_date: null, other_contact: null, slot: null, time: null, timezone_stated: false, questions: [], objection: null, reason: summary, quote: sentences(t)[0] ?? null, ...x });
+    ({ intent, confidence, summary, return_date: null, other_contact: null, slot: null, time: null, timezone_stated: false, questions: [], objection: null, reason: summary, quote: sentences(t)[0] ?? null, doubt: intent !== 'maybe' && /\b(if|unless|depends|but|however)\b/i.test(t) ? 'the reply has a condition in it' : null, ...x });
   if (i.auto || /\b(out of (the )?office|on leave|annual leave|limited access to email)\b/i.test(t)) {
     const d = day(t.split(/\b(?:until|return\w*|back)\b/i).slice(1).join(' ') || '', i.now);
     return r('out_of_office', 0.95, 'Automatic reply, they are away.', { return_date: d?.toISOString().slice(0, 10) ?? null, other_contact: t.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? null });
@@ -157,6 +157,8 @@ export function readReply(i: ReplyInput): ReplyRead {
 
 const answerable = (q: string, facts: string[]) => !/\b(price|pricing|cost|how much|discount|hipaa|fedramp|pci|integrat\w*|customers?|case stud\w*)\b/i.test(q)
   && facts.some((f) => ['soc 2', 'iso 27001', 'gdpr', 'compliance', 'certified'].some((w) => q.toLowerCase().includes(w) && f.toLowerCase().includes(w)));
+export const suggestReply = (o: { read: ReplyRead }): string => o.read.intent === 'question' ? 'Thanks for asking. I want to give you a proper answer, so let me check and come back to you. Would a short call be easier?'
+  : 'That makes sense, and there is no rush. Most teams start looking at this when a customer sends the first security questionnaire. Should I check back in a few weeks, or is there someone better to ask?';
 /** The demo agent's policy. A live run asks the model; this follows the same tools and the same rules. */
 export function nextStep(i: StepInput): StepRead {
   const done = (tool: string) => i.observations.filter((o) => o.tool === tool), lastOf = (tool: string) => done(tool).at(-1);

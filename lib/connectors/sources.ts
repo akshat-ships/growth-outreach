@@ -5,7 +5,7 @@ import { api, getText, HttpError } from './http';
 import { recordError, serviceWorked } from '../errors';
 import { normName } from '../rules/domain';
 
-export type Item = { source: 'TechCrunch' | 'Dealroom' | 'Google News'; title: string; url: string; text: string; published: string | null };
+export type Item = { source: 'TechCrunch' | 'Dealroom' | 'Google News' | 'News search'; title: string; url: string; text: string; published: string | null };
 
 const xml = new XMLParser({ ignoreAttributes: true, processEntities: true, htmlEntities: true });
 const plain = (s: unknown) => String(s ?? '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
@@ -19,8 +19,9 @@ export function parseRss(body: string, source: Item['source']): Item[] {
   }).filter((i: Item) => i.title && /^https?:/.test(i.url));
 }
 
-export async function techCrunch(): Promise<Item[]> {
-  const feeds = ['https://techcrunch.com/category/venture/feed/', 'https://techcrunch.com/category/startups/feed/'];
+/** Page 0 is the latest posts; higher pages go further back. */
+export async function techCrunch(page = 0): Promise<Item[]> {
+  const feeds = ['https://techcrunch.com/category/venture/feed/', 'https://techcrunch.com/category/startups/feed/'].map((f) => f + (page ? `?paged=${page + 1}` : ''));
   const got = await Promise.allSettled(feeds.map(async (f) => parseRss(await getText(f), 'TechCrunch')));
   if (got.every((g) => g.status === 'rejected')) throw (got[0] as PromiseRejectedResult).reason;
   return got.flatMap((g) => (g.status === 'fulfilled' ? g.value : [])).filter((i) => RAISE.test(i.title + i.text));
@@ -34,9 +35,9 @@ export async function googleNews(): Promise<Item[]> {
 }
 
 export type Hit = { title: string; link: string; snippet: string; date?: string };
-export async function search(query: string, num = 8): Promise<Hit[]> {
+export async function search(query: string, num = 8, page = 1): Promise<Hit[]> {
   const r = await api('https://google.serper.dev/search', {
-    label: 'Serper', method: 'POST', safe: true, headers: { 'X-API-KEY': keys.serper(), 'content-type': 'application/json' }, body: JSON.stringify({ q: query, num }),
+    label: 'Serper', method: 'POST', safe: true, headers: { 'X-API-KEY': keys.serper(), 'content-type': 'application/json' }, body: JSON.stringify({ q: query, num, ...(page > 1 ? { page } : {}) }),
   });
   return (r.organic ?? []).map((h: any) => ({ title: String(h.title ?? ''), link: String(h.link ?? ''), snippet: String(h.snippet ?? ''), date: h.date }));
 }
@@ -46,8 +47,18 @@ export async function searchOrNone(query: string, num = 8): Promise<Hit[]> {
   try { const r = await search(query, num); await serviceWorked('Serper'); return r; }
   catch (e: any) { console.warn(`Web search skipped: ${String(e?.message ?? e).slice(0, 160)}`); await recordError(e, { step: 'web.search', doing: 'Web search', outcome: 'skipped' }); return []; }
 }
-export async function dealroom(): Promise<Item[]> {
-  const hits = await search('site:dealroom.co "Series A" OR "Series B" OR "Series C" B2B SaaS company funding', 10);
+const NEWS = ['"Series A" B2B SaaS startup raises', '"Series B" software company raises', '"Series C" software company raises', '"Series A" AI platform for enterprises raises', '"Series B" fintech OR healthtech software raises', '"Series A" SaaS startup India raises'];
+/** Funding news for one week, through the search API. Week 0 is the last 7 days, week 1 the 7 before that. */
+export async function newsSearch(week = 0): Promise<Item[]> {
+  const day = (ago: number) => { const d = new Date(Date.now() - ago * 864e5); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`; };
+  const got = await Promise.allSettled(NEWS.map((q) => api('https://google.serper.dev/news', { label: 'Serper', method: 'POST', safe: true, headers: { 'X-API-KEY': keys.serper(), 'content-type': 'application/json' },
+    body: JSON.stringify({ q, num: 20, tbs: `cdr:1,cd_min:${day(week * 7 + 7)},cd_max:${day(week * 7)}` }) })));
+  if (got.every((g) => g.status === 'rejected')) throw (got[0] as PromiseRejectedResult).reason;
+  return got.flatMap((g) => (g.status === 'fulfilled' ? g.value.news ?? [] : [])).map((h: any): Item => ({ source: 'News search', title: String(h.title ?? ''), url: String(h.link ?? ''), text: String(h.snippet ?? ''), published: null }))
+    .filter((i) => /^https?:/.test(i.url) && RAISE.test(i.title + i.text));
+}
+export async function dealroom(page = 0): Promise<Item[]> {
+  const hits = await search('site:dealroom.co "Series A" OR "Series B" OR "Series C" B2B SaaS company funding', 10, page + 1);
   return hits.map((h) => ({ source: 'Dealroom', title: h.title, url: h.link, text: h.snippet, published: null }));
 }
 

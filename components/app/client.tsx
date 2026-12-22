@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
-import { Activity, CalendarCheck, ClipboardCheck, CircleAlert, Gauge, Inbox, KanbanSquare, Building2, MailCheck, Radar, Settings, Sparkles, RefreshCcw, Loader2 } from 'lucide-react';
+import { Activity, CalendarCheck, ClipboardCheck, ListChecks, CircleAlert, Gauge, Inbox, KanbanSquare, Building2, MailCheck, Radar, Settings, Sparkles, RefreshCcw, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -14,7 +14,7 @@ export function Submit({ children, confirm, pendingText, ...p }: React.Component
   </Button>;
 }
 
-const ICONS = { live: Activity, proof: ClipboardCheck, overview: Gauge, pipeline: KanbanSquare, companies: Building2, review: MailCheck, inbox: Inbox, meetings: CalendarCheck, mistakes: CircleAlert, learning: Sparkles, discovery: Radar, crm: RefreshCcw, settings: Settings } as const;
+const ICONS = { live: Activity, proof: ClipboardCheck, evals: ListChecks, overview: Gauge, pipeline: KanbanSquare, companies: Building2, review: MailCheck, inbox: Inbox, meetings: CalendarCheck, mistakes: CircleAlert, learning: Sparkles, discovery: Radar, crm: RefreshCcw, settings: Settings } as const;
 export type NavItem = { href: string; label: string; icon: keyof typeof ICONS; count?: number; group?: string };
 export function Nav({ items }: { items: NavItem[] }) {
   const p = usePathname();

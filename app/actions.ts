@@ -13,6 +13,8 @@ import { approve, draftReply, markSent, reject, stopContact } from '@/lib/agents
 import { addContactByHand, choose } from '@/lib/agents/contact';
 import { addManualEvidence } from '@/lib/agents/research';
 import { getState, offerTimes, receive, settleTime } from '@/lib/agents/agent';
+import { startAgain } from '@/lib/agents/practice';
+import { newEvalRun } from '@/lib/evals/run';
 import { overrule } from '@/lib/agents/qualification';
 import { company, enqueue, log, resolveReviews, setStatus, thread } from '@/lib/agents/memory';
 import { disconnectGoogle } from '@/lib/connectors/google';
@@ -123,6 +125,7 @@ export const decide = async (f: FormData) => run(async () => {
       return `${c.name} marked as not a fit`;
     case 'interested':
       await q('update companies set suppressed=false where id=$1', [id]);
+      await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); // the times replace the suggested reply
       if (c.status === 'rejected') await setStatus(id, 'interested', 'You reopened it', 'You', 'person');
       await resolveReviews(id, null, 'Read as interested');
       return offerTimes(id);
@@ -132,6 +135,7 @@ export const decide = async (f: FormData) => run(async () => {
       await q('update companies set suppressed=false where id=$1', [id]);
       const r = await settleTime(id, start, await getState(id), 0);
       if (r.human) return `!${r.summary}`;
+      await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]);
       await resolveReviews(id, null, r.summary);
       return r.summary.startsWith('Booked') ? `${c.name}: ${r.summary} Confirmation sent.` : `${c.name}: that time is taken, so the nearest open times were sent`;
     }
@@ -148,6 +152,9 @@ export const cancelMeeting = async (f: FormData) => run(async () => {
   await log('Scheduling', 'Call marked as cancelled', { companyId: id, by: 'person' });
   return isDemo() ? 'Call cancelled' : 'Marked as cancelled here. Delete the event in Google Calendar to tell the attendee';
 });
+
+/* Testing */
+export const testAgain = async (f: FormData) => run(async () => startAgain(num(f, 'company')));
 
 /* Contacts */
 export const pickContact = async (f: FormData) => run(async () => {
@@ -191,6 +198,14 @@ export const forgetCorrection = async (f: FormData) => run(async () => {
   return 'Forgotten. Future drafts will not see it';
 });
 
+/* Evals */
+export const runEvals = async () => run(async () => {
+  if (!isDemo() && !keys.aiKey()) throw new Permanent('Add AI_API_KEY first');
+  if (await one(`select 1 from tasks where type='evals.run' and status in ('queued','running')`)) return 'Evals are already running';
+  await enqueue('evals.run', { runId: await newEvalRun() });
+  return 'Evals started. Results fill in as they arrive';
+});
+
 /* Proof: your own answers, and what the AI costs */
 export const saveCheck = async (f: FormData) => run(async () => {
   const id = num(f, 'company'), page = str(f, 'page'), fit = str(f, 'fit');
@@ -216,7 +231,7 @@ export const saveSettingsAction = async (f: FormData) => run(async () => {
   if (reviewAt >= qualifyAt) throw new Permanent('The review score must be below the qualify score');
   await saveSettings({ senderName: str(f, 'senderName', 80) || 'Growth Lead', senderTitle: str(f, 'senderTitle', 120), optOut: str(f, 'optOut', 200), followUpDays: days, productFacts: facts,
     gapMinutes: int(f, 'gapMinutes', 15, 240), leadHours: int(f, 'leadHours', 1, 168), shortlistSize: int(f, 'shortlistSize', 1, 50), qualifyAt, reviewAt,
-    maxRounds: int(f, 'maxRounds', 1, 20), maxAgentEmails: int(f, 'maxAgentEmails', 1, 30), minDrafts: int(f, 'minDrafts', 1, 100), flagAbove: int(f, 'flagAbove', 1, 100),
+    maxRounds: int(f, 'maxRounds', 1, 20), sureAt: int(f, 'sureAt', 75, 99), answerQuestions: f.get('answerQuestions') === 'on', maxAgentEmails: int(f, 'maxAgentEmails', 1, 30), minDrafts: int(f, 'minDrafts', 1, 100), flagAbove: int(f, 'flagAbove', 1, 100),
     oooDefaultDays: int(f, 'oooDefaultDays', 1, 30), testInbox: inbox, autonomous: f.get('autonomous') === 'on' });
   return 'Settings saved';
 });

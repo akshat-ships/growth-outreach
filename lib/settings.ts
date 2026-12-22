@@ -21,6 +21,10 @@ export type Settings = {
   /** The agent replies, follows up and books on its own. Off: nothing after the first email goes out. */
   autonomous: boolean;
   productFacts: string[];
+  /** How certain a reading must be, in percent, before the agent acts on a yes or a no without you. */
+  sureAt: number;
+  /** On: product questions are answered from the approved facts. Off: they come to you with an answer drafted. */
+  answerQuestions: boolean;
   /** What the AI provider charges, in rupees per million tokens. 0 until you enter it. */
   priceIn: number; priceOut: number;
 };
@@ -30,7 +34,7 @@ export const DEFAULTS: Settings = {
   followUpDays: [3, 7, 14], oooDefaultDays: 7,
   gapMinutes: 30, leadHours: 24, slotsToOffer: 3, maxRounds: 5, weeklyCap: 2, maxAgentEmails: 6,
   shortlistSize: 10, qualifyAt: 70, reviewAt: 40, minDrafts: 5, flagAbove: 40,
-  testInbox: '', autonomous: true, priceIn: 0, priceOut: 0,
+  testInbox: '', autonomous: true, priceIn: 0, priceOut: 0, sureAt: 85, answerQuestions: false,
   productFacts: [
     'Sprinto is compliance automation software for SaaS companies.',
     'Sprinto helps companies get certified and stay compliant with SOC 2, ISO 27001 and GDPR.',

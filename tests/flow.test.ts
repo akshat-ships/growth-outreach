@@ -138,11 +138,14 @@ describe('Session 4: the agent books the meeting on its own', () => {
     expect(after.status).toBe('booked'); expect(+after.start_at).not.toBe(+before.start_at);
     expect((await q(`select 1 from meetings where company_id=$1`, [c.id])).length).toBe(1);
   });
-  it('sells to a maybe and pushes for a call', async () => {
+  it('asks a person about a maybe, with a reply drafted, and sends it once approved', async () => {
     await approveDraft('Fernwick');
     await reply('Fernwick', 'Maybe later. Does Sprinto cover SOC 2?');
     const m = await lastOut('Fernwick');
-    expect(m.kind).toBe('slots'); expect(m.body).toMatch(/SOC 2/); expect(m.body).toMatch(/30-minute call/);
+    expect(m).toMatchObject({ kind: 'reply', status: 'draft', facts: { suggested: true } });
+    expect(await review('Fernwick')).toMatchObject({ kind: 'maybe', payload: { suggested: true } }); expect((await co('Fernwick')).status).toBe('needs_review');
+    await approve(m.id, m.subject, m.body); await drain();
+    expect(await lastOut('Fernwick')).toMatchObject({ status: 'sent', approved_by: 'person' }); expect(await review('Fernwick')).toBeUndefined(); expect((await co('Fernwick')).status).toBe('replied');
   });
   it('escalates a question it cannot answer from approved facts', async () => {
     expect((await reply('Fernwick', 'Do you support FedRAMP?')).status).toBe('needs_review');

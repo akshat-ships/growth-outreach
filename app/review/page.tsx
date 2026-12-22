@@ -19,7 +19,7 @@ export default async function Review() {
   const ex = rows.length ? await q(`select id, outcome, why, segment from corrections where id = any($1)`, [rows.flatMap((r) => r.facts?.examples ?? [])]) : [];
   const w = await writingRules();
   return <>
-    <PageHeader title="Review">Every first email waits here for you. Approve it as written, edit it, or reject it with a reason. Your edits and reasons are captured and shown to the next similar draft.</PageHeader>
+    <PageHeader title="Review">Every first email waits here for you, and so does the answer to any reply that isn't a certain yes or no. Approve it as written, edit it, or reject it with a reason. Your edits and reasons are captured and shown to the next similar draft.</PageHeader>
     {!rows.length && <Card><Empty icon={CheckCircle2} title="Nothing to review">First emails appear here as soon as a company is qualified and its contact is found.</Empty></Card>}
     <div className="grid gap-6">{rows.map((m) => {
       const used = ev.filter((e) => m.facts?.evidence?.includes(e.id)), learned = ex.filter((x) => m.facts?.examples?.includes(x.id));
@@ -29,6 +29,7 @@ export default async function Review() {
         <form action={reviewDraft} className="grid content-start gap-4 border-border p-4 lg:border-r">
           <input type="hidden" name="message" value={m.id} />
           <div className="flex flex-wrap items-center gap-2"><CompanyLink id={m.company_id} name={m.name} /><Badge tone={m.kind === 'intro' ? 'info' : 'warning'}>{LABEL[m.kind]}</Badge>{m.facts?.byHand && <Badge>Written by you</Badge>}</div>
+          {m.facts?.suggested && <p className="rounded-md border border-warning/25 bg-warning-soft px-3 py-2 text-[13px] text-warning">Their reply wasn't a certain yes or no, so the agent drafted this for you to decide. To send call times or close the lead instead, open the company.</p>}
           {m.facts?.blocked && <p className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning-soft px-3 py-2 text-[13px] text-warning"><ShieldAlert className="mt-0.5 size-4 shrink-0" />The agent wrote this but it {m.facts.blocked}, so it was held for you.</p>}
           <div className="text-[13px]"><span className="text-muted-foreground">To </span><span className="font-semibold">{m.pname}</span>, {m.ptitle} <span className="text-muted-foreground">· {m.email} · {EMAIL[m.email_status] ?? m.email_status}</span></div>
           <Field label="Subject"><Input name="subject" defaultValue={m.subject} required maxLength={300} /></Field>

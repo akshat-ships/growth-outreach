@@ -8,7 +8,7 @@ import { fmtSlot } from '@/lib/rules/slots';
 
 export type ReviewRow = { id: number; company_id: number | null; message_id: number | null; kind: string; title: string; detail: string; payload: any; created_at: Date };
 const KIND: Record<string, string> = {
-  qualification: 'Qualification', contact: 'Contact', question: 'Product question', ambiguous: 'Unclear reply', stalled: 'Stalled', guardrail: 'Guardrail',
+  qualification: 'Qualification', contact: 'Contact', question: 'Needs more info', maybe: 'Hesitant', ambiguous: 'Unclear reply', stalled: 'Stalled', guardrail: 'Guardrail',
   no_response: 'No response', send_unknown: 'Delivery', alt_contact: 'Other contact', closed_reply: 'Closed lead', failed: 'Failed step',
 };
 
@@ -21,7 +21,7 @@ export function Escalation({ r, here }: { r: ReviewRow; here?: boolean }) {
   let act: React.ReactNode;
   const k = r.kind.startsWith('failed') ? 'failed' : r.kind;
   if (k === 'qualification') act = <form action={decide} className="flex flex-wrap gap-2">{ids}<D v="qualify" variant="default"><CheckCircle2 />Approve as a fit</D><D v="not_fit">Not a fit</D>{open('See the evidence')}</form>;
-  else if (['question', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}{r.payload?.time && <><input type="hidden" name="time" value={r.payload.time} /><D v="book" variant="success"><CalendarPlus />Book {fmtSlot(r.payload.time).split(' (')[0]}</D></>}<D v="interested" variant={r.payload?.time ? 'outline' : 'success'}><CalendarPlus />Offer new times</D><D v="declined"><Ban />Close the lead</D></form>{open('Write a reply', '?tab=conversation')}{dismiss}</div>;
+  else if (['question', 'maybe', 'ambiguous', 'stalled', 'guardrail', 'closed_reply'].includes(k)) act = <div className="flex flex-wrap gap-2">{r.payload?.suggested && <Button asChild size="sm"><Link href="/review"><MessageSquareReply />See the drafted reply</Link></Button>}<form action={decide} className="contents">{ids}{r.payload?.time && <><input type="hidden" name="time" value={r.payload.time} /><D v="book" variant="success"><CalendarPlus />Book {fmtSlot(r.payload.time).split(' (')[0]}</D></>}<D v="interested" variant={r.payload?.time || r.payload?.suggested ? 'outline' : 'success'}><CalendarPlus />Send times</D><D v="declined"><Ban />Not interested, close</D></form>{open('Write a reply', '?tab=conversation')}{dismiss}</div>;
   else if (k === 'no_response') act = <div className="flex flex-wrap gap-2"><form action={decide} className="contents">{ids}<D v="close">Close it</D></form>{open('Choose another contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'contact') act = <div className="flex flex-wrap gap-2">{open('Choose a contact', '?tab=contact')}{dismiss}</div>;
   else if (k === 'send_unknown') act = <div className="flex flex-wrap gap-2"><form action={confirmSent}>{ids}<Submit name="went" value="yes" size="sm" variant="outline">It was sent</Submit></form><form action={confirmSent}>{ids}<Submit name="went" value="no" size="sm" variant="outline">It was not sent</Submit></form></div>;

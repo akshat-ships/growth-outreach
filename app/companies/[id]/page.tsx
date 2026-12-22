@@ -10,7 +10,7 @@ import { RUNGS } from '@/lib/rules/poc';
 import { SIGNALS, SIGNAL_HELP, SIGNAL_NAME } from '@/lib/rules/stage2';
 import type { Status } from "@/lib/rules/status";
 import { fmtSlot } from '@/lib/rules/slots';
-import { addContact, addEvidence, cancelMeeting, decide, pickContact, rerun, simulateReply, writeReply } from '../../actions';
+import { addContact, addEvidence, testAgain, cancelMeeting, decide, pickContact, rerun, simulateReply, writeReply } from '../../actions';
 import { Submit } from '@/components/app/client';
 import { Escalation, type ReviewRow } from '@/components/app/escalation';
 import { Thread } from '@/components/app/thread';
@@ -41,6 +41,7 @@ export default async function CompanyPage({ params, searchParams }: { params: Pr
     <PageHeader title={c.name} actions={<>
       <form action={rerun}>{hid}<Submit variant="outline" size="sm" pendingText="Queueing"><RefreshCw />Research again</Submit></form>
       {!sent && c.status !== 'not_a_fit' && <form action={decide}>{hid}<Submit variant="ghost" size="sm" name="do" value="not_fit">Not a fit</Submit></form>}
+      {sent && (isDemo() || s.testInbox) && <form action={testAgain}>{hid}<Submit variant="outline" size="sm" pendingText="Clearing" confirm="Test this again from the first email? Its emails and booked call are removed here, and the calendar event is cancelled. What your edits taught is kept.">Test again</Submit></form>}
     </>}><Out href={c.website}>{c.domain}</Out>{c.description ? ` · ${c.description}` : ''}</PageHeader>
 
     <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

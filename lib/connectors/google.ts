@@ -111,6 +111,12 @@ export async function calendarCreate(e: { id: string; start: Date; end: Date; ti
     return was.start?.dateTime && +new Date(was.start.dateTime) !== +e.start ? calendarMove(e.id, e.start, e.end) : out(was);
   }
 }
+/** Cancel a booked call. Google tells the attendee. An event already gone counts as cancelled. */
+export async function calendarCancel(id: string) {
+  const a = await auth('the call cannot be cancelled');
+  try { await api(`${CAL}/calendars/primary/events/${id}?sendUpdates=all`, { label: 'Google Calendar', method: 'DELETE', safe: true, headers: a.headers }); }
+  catch (e) { if (!(e instanceof HttpError && (e.status === 404 || e.status === 410))) throw e; }
+}
 /** Move a booked call. Google emails the attendee the new time. Safe to repeat. */
 export async function calendarMove(id: string, start: Date, end: Date) {
   const a = await auth('the call cannot be moved');

@@ -1,7 +1,8 @@
 /**
  * Booking links. Each one is signed for one person at one company, so nobody can guess or change it,
  * and it stops working when it expires, when they opt out, or when the contact changes.
- * Opening a link never books anything: mail scanners open links too. Booking takes a press on the page.
+ * Fetching a link never books anything: mail scanners do that too. A link for one time is booked by the page itself,
+ * once it is open in front of someone; the general link shows every open time to choose from.
  */
 import { createHmac } from 'node:crypto';
 import { isDemo, keys } from './config';

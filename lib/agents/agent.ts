@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { isDemo, NotConnected, Permanent } from '../config';
 import { j, one, q, tx } from '../db';
 import { settings } from '../settings';
-import { nextStep, readReply, type Obs, type ReplyRead, type StepRead } from '../ai';
+import { nextStep, readReply, suggestReply, type Obs, type ReplyRead, type StepRead } from '../ai';
 import { calendarBusy, calendarCreate, calendarMove, gmailThread, googleAccount } from '../connectors/google';
 import { HttpError } from '../connectors/http';
 import { demoBusy } from '../demo/data';
@@ -15,11 +15,12 @@ import { stripQuoted } from '../rules/email';
 import { bookingUrl, canLink } from '../booking';
 import { addBusinessDays, CALL_MINUTES, checkSlot, findSlots, fmtSlot, openSlots, PROBLEM, type Range } from '../rules/slots';
 import { company, enqueue, log, message, resolveReviews, review, selectedContact, setStatus, thread } from './memory';
-import { agentSend, escalate, stopContact } from './outreach';
+import { agentSend, draftReply, escalate, stopContact } from './outreach';
 import { markReply } from './learning';
 import { mistake } from './mistakes';
 import { quoteIn } from '../rules/domain';
 import { REPLY_LABEL } from '../rules/labels';
+import { decide } from '../rules/policy';
 import { recordError, serviceWorked } from '../errors';
 
 /* ---------- The state object: fixed fields, read before and written after every tool ---------- */
@@ -161,8 +162,11 @@ export async function handleReply(messageId: number): Promise<string> {
   if (c.suppressed || c.status === 'rejected') { await review('closed_reply', `${c.name} wrote again after declining`, read.summary, { companyId: id, messageId: m.id }); return finish('Chose not to reply: they declined earlier. Read it and decide whether to reopen.', true); }
   if (c.status !== 'meeting_booked') await setStatus(id, 'replied', 'They replied', 'Reply management');
   await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); // drafts written before this reply are out of date
+  await resolveReviews(id, ['maybe', 'question', 'ambiguous'], 'They wrote again'); // so are questions to you about the last one
 
-  if (read.intent === 'unsubscribe' || (read.intent === 'not_interested' && read.confidence >= 0.7)) {
+  const plan = decide(read, { sureAt: s.sureAt / 100, answerQuestions: s.answerQuestions, booked: !!booked });
+  Object.assign(read, { act: plan.act, why: plan.why });
+  if (plan.act === 'drop') {
     await markReply(id, 'negative');
     await mistake(id, 'bad_reply', `${c.name} said no`, m.body.slice(0, 500), { objection: read.objection });
     await stopContact(id, read.intent === 'unsubscribe' ? 'Asked not to be contacted again' : 'Declined', 'Reply management');
@@ -170,10 +174,20 @@ export async function handleReply(messageId: number): Promise<string> {
     await enqueue('crm.sync', { companyId: id }, { companyId: id });
     return finish('Chose not to reply: they said no. No more emails will be sent.');
   }
-  if (read.intent === 'unclear' || read.confidence < 0.7) {
-    await escalate(id, 'ambiguous', `Unclear reply from ${c.name}`, read.summary);
-    return finish('Did not reply. Handed to you: the reply was not clear enough to act on.', true);
+  const context = (await q(`select claim, quote from evidence where company_id=$1 order by strength desc limit 5`, [id])).map((e) => `${e.claim} ("${e.quote}")`);
+  const chat = t.slice(-6).map((x) => `${x.direction === 'out' ? 'Us' : 'Them'}: ${x.body}`).join('\n\n');
+  if (plan.act === 'ask_you') {
+    // A person decides, but starts from a written answer rather than a blank page.
+    let suggested = false;
+    try {
+      const text = await suggestReply({ read, person: `${p?.name}, ${p?.title}`, company: c.name, thread: chat, productFacts: s.productFacts, evidence: context });
+      suggested = !!(await draftReply(id, text, `suggest:${m.id}`, { suggested: true, turn: m.id }));
+    } catch (e) { await recordError(e, { step: 'reply.process', doing: 'Drafting a suggested reply', outcome: 'skipped', companyId: id }); }
+    await escalate(id, read.intent === 'maybe' ? 'maybe' : read.intent === 'question' ? 'question' : 'ambiguous', `${c.name}: ${REPLY_LABEL[read.intent].toLowerCase()}, your call`,
+      `${read.summary} ${plan.why}.${suggested ? ' A reply is drafted for you to approve or change.' : ''}`, { suggested, ...(read.time ? { time: read.time } : {}) });
+    return finish(`Did not reply. Asked you first: ${plan.why.replace(/^./, (x) => x.toLowerCase())}.`, true);
   }
+  if (plan.act === 'noted') return finish('Chose not to reply: the call is already booked.');
   if (!s.autonomous) { await escalate(id, 'ambiguous', `${c.name} replied`, `${read.summary} The agent is switched off, so this is yours.`); return finish('Did not reply: the agent is off. Handed to you.', true); }
   if (st.agent_emails >= s.maxAgentEmails && !booked) { await escalate(id, 'stalled', `${c.name}: no booking after ${st.agent_emails} replies`, 'The conversation is going round without a call. Take it from here.'); return finish('Did not reply. Handed to you: too many rounds without a booking.', true); }
   if (st.reply_round > s.maxRounds && !booked) { await escalate(id, 'stalled', `${c.name}: ${st.reply_round - 1} rounds without agreeing a time`, 'Take it from here.'); return finish('Did not reply: the round limit was reached. Handed to you.', true); }
@@ -188,16 +202,21 @@ export async function handleReply(messageId: number): Promise<string> {
     actions.push(...settled.actions);
     if (settled.done) return finish(settled.summary, settled.human);
   }
+  // A plain yes, or a no to every time offered, needs times and nothing else, so code sends them at once.
+  if (plan.act === 'new_slots' || (plan.act === 'slots' && !read.questions.length)) {
+    const r = await sendTimes(id, plan.act === 'slots' ? 'Great, happy to set that up.' : 'No problem.', await getState(id), m.id);
+    actions.push(...r.actions);
+    return finish(r.summary, r.human);
+  }
   const obs: Obs[] = [];
   let sent = false, lastTimes: Date[] = [], lastCheck: { start: string; free: boolean } | null = null, bookedNow: Booked | null = null, invalid = 0, ended: string | null = null;
-  const evidence = (await q(`select claim, quote from evidence where company_id=$1 order by strength desc limit 5`, [id])).map((e) => `${e.claim} ("${e.quote}")`);
 
   for (let step = 0; step < MAX_STEPS && !ended; step++) {
     st = await getState(id);
     const call: StepRead = await nextStep({
       state: { ...st, requested_time: requested, offered_times: st.times_proposed }, read, observations: obs, company: c.name, person: `${p?.name}, ${p?.title}`,
-      productFacts: s.productFacts, evidence, tools: TOOL_DOCS, booked: booked ? fmtSlot(booked.start_at) : null,
-      thread: t.slice(-6).map((x) => `${x.direction === 'out' ? 'Us' : 'Them'}: ${x.body}`).join('\n\n'),
+      productFacts: s.productFacts, evidence: context, tools: TOOL_DOCS, booked: booked ? fmtSlot(booked.start_at) : null,
+      thread: chat,
     });
     const no = (why: string) => { invalid++; obs.push({ tool: call.tool, result: `Not allowed: ${why}` }); };
     actions.push(call.tool);
@@ -294,6 +313,25 @@ const slotsText = (lead: string, times: Date[], close = "Pick whichever suits yo
 const confirmText = (b: Booked) =>
   `You're booked for ${b.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`;
 
+/** Offer open times they haven't seen yet. */
+async function sendTimes(id: number, lead: string, st: State, turn: number): Promise<{ summary: string; human: boolean; actions: string[] }> {
+  const c = await company(id);
+  try {
+    const cal = await withRetry('find_open_times', id, () => calendar(id)), used = new Set([...st.times_proposed, ...st.times_rejected].map((x) => +new Date(x)));
+    const times = findSlots({ ...cal, count: cal.count + used.size }).filter((x) => !used.has(+x)).slice(0, cal.count);
+    await setState(id, { calendar_checked: true });
+    if (!times.length) { await escalate(id, 'stalled', `No open times for ${c.name}`, 'They want to talk, but the calendar has no open 30-minute times left to offer in the next 30 days.'); return { summary: 'Did not reply. Handed to you: no open times.', human: true, actions: ['find_open_times'] }; }
+    await setState(id, { times_proposed: isos(times) });
+    await agentSend(id, 'slots', slotsText(lead, times), { tool: 'code', turn, slots: isos(times) });
+    await setState(id, { agent_emails: st.agent_emails + 1, last_action: 'slots', crm_logged: true });
+    await enqueue('crm.sync', { companyId: id }, { companyId: id });
+    return { summary: `Sent ${times.length} times to choose from.`, human: false, actions: ['find_open_times', 'send_email', 'update_crm'] };
+  } catch (e: any) {
+    if (!LOGGED.has(e) && !(e instanceof Permanent)) await recordError(e, { step: 'reply.process', doing: 'Offering times', outcome: 'handed', companyId: id });
+    await escalate(id, 'failed', `Couldn't offer times to ${c.name}`, `They want to talk. ${e.message}`);
+    return { summary: 'Did not reply. Handed to you: the calendar could not be read.', human: true, actions: ['find_open_times'] };
+  }
+}
 /**
  * They named a time: check it, and either book it and confirm, or offer the nearest open times.
  * Returns done=false only when the time can't be used at all, so the model takes the turn.
@@ -366,7 +404,7 @@ export async function book(companyId: number, start: Date): Promise<Booked> {
     await q(`update meetings set status='booked', event_id=$2, event_link=$3, meet_link=$4, simulated=$5 where id=$1`, [m.id, ev.id, ev.link, ev.meet, isDemo()]);
     if (!['meeting_scheduling', 'meeting_booked'].includes(c.status)) await setStatus(c.id, 'meeting_scheduling', 'Time agreed', 'Scheduling');
     await setStatus(c.id, 'meeting_booked', `${existing ? 'Moved to' : isDemo() ? 'Simulated booking for' : 'Booked and invited for'} ${fmtSlot(start)}`, 'Scheduling');
-    await resolveReviews(c.id, ['ambiguous', 'stalled'], 'Booked');
+    await resolveReviews(c.id, ['ambiguous', 'stalled', 'maybe', 'question'], 'Booked');
   });
   return { when: fmtSlot(start), start: start.toISOString(), meet: ev.meet, same: false };
 }

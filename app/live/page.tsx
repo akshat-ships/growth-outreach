@@ -13,6 +13,10 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
+import { testAgain } from '../actions';
+import { ACT, type Act } from '@/lib/rules/policy';
+import { Submit } from '@/components/app/client';
+import { RotateCcw } from 'lucide-react';
 import { Draft, Latest } from './parts';
 
 export const metadata = { title: 'Live' };
@@ -70,6 +74,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
       <Panel n={2} title="Review and send" note={drafts.length ? `${drafts.length} waiting` : undefined} className="xl:col-span-4">
         {d ? <div className="grid gap-3 p-4">
           <div className="text-[13px]"><span className="block text-xs text-muted-foreground">To</span><b>{demo ? 'Nobody, simulated' : s.testInbox || 'the prospect'}</b><span className="text-muted-foreground">, written for {d.pname} at {d.name}</span></div>
+          {d.facts?.suggested && <p className="rounded-md border border-warning/25 bg-warning-soft px-3 py-2 text-[13px] text-warning"><b>Your call.</b> The reply wasn't a certain yes or no, so the agent drafted this and is waiting for you.</p>}
           {d.facts?.blocked && <p className="text-[13px] text-warning">Held by a guardrail: it {d.facts.blocked}.</p>}
           <Draft key={d.id} id={d.id} subject={d.subject} body={d.body} demo={demo} />
           <p className="text-xs text-muted-foreground">No first email goes out until a person approves it. <Link href="/review" className="underline">Reject with a reason</Link></p>
@@ -90,7 +95,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
             {l ? <Badge tone={LABEL_TONE[l]}>{l}</Badge> : <Badge>{t.replied ? 'Reading' : 'No reply yet'}</Badge>}</Link></li>; })}</ul>
           : <None>Conversations start when you approve a first email.</None>}
       </Panel>
-      <Panel n={4} title={open ? `Full email chain, ${open.name}` : 'Full email chain'} className="xl:col-span-6">
+      <Panel n={4} title={open ? `Full email chain, ${open.name}` : 'Full email chain'} note={open && (demo || s.testInbox) ? <form action={testAgain}><input type="hidden" name="company" value={open.id} /><Submit size="sm" variant="ghost" pendingText="Clearing" confirm={`Test ${open.name} again from the first email? Its emails and booked call are removed here, and the calendar event is cancelled. What your edits taught is kept.`}><RotateCcw />Test again</Submit></form> : undefined} className="xl:col-span-6">
         {mail.length ? <Latest mark={`${open.id}:${mail.at(-1)!.id}`}>{mail.map((m) => { const ours = m.direction === 'out'; return <div key={m.id} className={cn('rounded-md border px-3 py-2 text-[13px]', ours ? 'border-border bg-card' : 'border-primary/15 bg-primary-soft/50')}>
           <div className="mb-1 flex justify-between gap-2 text-xs text-muted-foreground"><span>{ours ? (m.approved_by === 'agent' ? 'Agent to prospect' : 'First email, approved by you') : `${open.pname ?? 'Prospect'} to agent`}</span><time className="tnum">{time(m.at)}</time></div>
           <div className="whitespace-pre-wrap break-words leading-relaxed"><Marked text={short(m.body)} quote={ours ? null : m.analysis?.quote} /></div></div>; })}</Latest>
@@ -102,13 +107,14 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
             <ul className="flex flex-wrap gap-1.5">{[...new Set([label, ...LABELS])].map((l) => <li key={l}>{l === label ? <Badge tone={LABEL_TONE[l]} className="px-2 py-1 text-[13px]">{l}<span className="sr-only"> (chosen)</span></Badge> : <Badge className="py-1 font-normal opacity-70">{l}</Badge>}</li>)}</ul></div>
           <div><div className="mb-0.5 text-xs text-muted-foreground">Reason</div>{read.reason || read.summary}</div>
           {read.quote && <div><div className="mb-1 text-xs text-muted-foreground">Exact words that decided it</div><blockquote className="border-l-2 border-warning pl-2.5 font-medium">“{read.quote}”</blockquote></div>}
+          {read.act && <div><div className="mb-0.5 text-xs text-muted-foreground">Decision</div><b className="font-semibold">{ACT[read.act as Act]}</b>. {read.why}</div>}
           <div><div className="mb-0.5 text-xs text-muted-foreground">What it did</div>{read.action ?? 'Working on its answer'}</div>
         </div>}
       </Panel>
 
       <Panel n={6} title="Action log" className="xl:col-span-5">
         {acts.length ? <ol className="grid max-h-[300px] overflow-y-auto px-4 py-2 text-[13px]">{acts.map((a) => <li key={a.id} className="flex gap-3 border-b border-border/60 py-1.5 last:border-0"><time className="shrink-0 pt-px text-xs text-muted-foreground tnum">{time(a.at)}</time>
-          <span className={cn('min-w-0', /^(Chose not to|Did not) reply/.test(a.text) && 'font-semibold')}>{a.name && <span className="text-muted-foreground">{a.name}: </span>}{a.text}</span></li>)}</ol>
+          <span className={cn('min-w-0', /^(Chose not to|Did not) reply/.test(a.text) && 'font-semibold')}>{a.name && <span className="text-muted-foreground">{a.name}: </span>}{a.name && a.text.startsWith(`${a.name}: `) ? a.text.slice(a.name.length + 2) : a.text}</span></li>)}</ol>
           : <None>Everything the agent does, and chooses not to do, is listed here.</None>}
       </Panel>
       <Panel n={7} title="Meetings" className="xl:col-span-4">

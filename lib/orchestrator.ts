@@ -14,6 +14,7 @@ import { startScraper } from './connectors/github';
 import { syncCrm } from './agents/crm';
 import { capture } from './agents/learning';
 import { forStep } from './ai/usage';
+import { runEvalCases } from './evals/run';
 
 export type Task = { id: number; type: string; payload: any; run_id: number | null; company_id: number | null; attempts: number };
 type Handler = (p: any, t: Task) => Promise<string | void>;
@@ -31,6 +32,7 @@ export const AGENTS: Record<string, { agent: string; doing: string; run: Handler
   'reply.poll': { agent: 'Reply management', doing: 'Checking for replies', run: () => pollReplies() },
   'reply.process': { agent: 'Reply management', doing: 'Answering a reply', run: (p) => handleReply(p.messageId) },
   'crm.sync': { agent: 'CRM operations', doing: 'Updating HubSpot', run: (p) => syncCrm(p.companyId) },
+  'evals.run': { agent: 'Evals', doing: 'Testing how replies are read', run: (p) => runEvalCases(p.runId) },
   'learning.capture': { agent: 'Feedback and learning', doing: 'Capturing your edit', run: (p) => capture(p.messageId) },
 };
 

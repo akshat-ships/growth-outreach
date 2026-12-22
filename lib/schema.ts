@@ -276,6 +276,19 @@ create table if not exists ai_usage (
   at timestamptz not null default now()
 );
 create index if not exists ai_usage_company on ai_usage(company_id);
+-- Articles discovery has already dealt with, so each run spends its time on new ones.
+create table if not exists articles_read (key text primary key, at timestamptz not null default now());
+-- Evals: realistic replies with the right answer known, run against the same reading and rules as live email.
+create table if not exists eval_runs (
+  id serial primary key, model text not null, total int not null, finished_at timestamptz, at timestamptz not null default now()
+);
+create table if not exists eval_results (
+  run_id int not null references eval_runs(id) on delete cascade, case_id text not null,
+  intent text not null, confidence real not null, act text not null, ok boolean not null, unsafe boolean not null,
+  detail jsonb not null default '{}', primary key (run_id, case_id)
+);
+-- A test conversation can be started again without losing what its edits taught.
+alter table corrections alter column message_id drop not null;
 -- The Growth Lead's own answers, given before seeing the engine's, to measure how often it is right.
 create table if not exists checks (
   company_id int primary key references companies(id) on delete cascade,

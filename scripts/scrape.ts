@@ -26,6 +26,12 @@ async function main() {
     console.log(id ? `Started discovery run ${id}` : "Today's scheduled run already happened");
   }
 
+  // "Run workflow" pressed on GitHub itself, with nothing waiting: they want new companies, so start a run.
+  // When the app starts this job it queues the work first, and a job that comes just after another one has nothing to add.
+  else if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && !(await one(`select 1 from tasks where type = any($1) and (status in ('queued','running') or finished_at > now() - interval '30 minutes')`, [SCRAPE]))) {
+    console.log(`Nothing was waiting, so started discovery run ${await startRun('manual', istDay())}`);
+  }
+
   const types = [...SCRAPE, ...PREPARE.filter((t) => t !== 'contact.find' || keys.hunter())];
   const began = new Date(), stop = Date.now() + BUDGET;
   let done = 0;

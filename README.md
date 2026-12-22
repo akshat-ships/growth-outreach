@@ -26,6 +26,8 @@ On Overview, press **Start discovery**. Approve a first email in **Review**, ope
 
 - **Live** shows everything on one screen: companies that fit, the draft to approve, counters, every email, how the agent read the last reply, its action log, meetings and the disagreement score. While it is open, replies are checked every few seconds.
 - **Proof** counts the evidence: scraper accuracy and scoring alignment from your own answers, guardrails, the disagreement trend, and AI cost per booked call. Enter your AI provider's prices there to see rupees instead of tokens.
+- **Evals** runs realistic, indirect replies through the same reading and rules as live email, and counts any wrong action the agent would take alone.
+- **Test again**, on Live or on a company, clears one test conversation and writes a new first email, so you can repeat the flow without new companies. It only works while a test inbox is set.
 - Set **Settings > Test inbox** to the address the judges use before approving any email.
 
 ## Go live

@@ -107,6 +107,13 @@ it('keeps only evidence that is really on the page, and repairs a blank AI answe
   expect(on('linkedin')).toHaveLength(0);
   expect((await one('select stats from runs')).stats.sources['Google News'].note).toBeTruthy();
 });
+it('spends a second run on news it has not read, and goes back in time for it', async () => {
+  const before = aiCalls, id = await startRun('manual', '2026-12-19'); await drain();
+  const s = (await one('select stats from runs where id=$1', [id])).stats;
+  expect(s).toMatchObject({ unread: 0, shortlisted: 0, weeks: 8 }); expect(aiCalls).toBe(before); // nothing new, so nothing spent
+  expect(on('paged=8').length).toBeGreaterThan(0); expect(on('serper.dev/news').length).toBeGreaterThan(40);
+  expect(on('news.google.com')).toHaveLength(6); // its own feed is only read for the latest week
+});
 it('drafts without Google, but waits for it before sending', async () => {
   const m = await one(`select * from messages where status='draft'`); expect(m.facts.evidence).not.toContain(999);
   await approve(m.id, m.subject, m.body.replace('Worth a short call?', 'Open to a short call?')); await drain();
