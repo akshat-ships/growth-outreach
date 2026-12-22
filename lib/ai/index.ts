@@ -62,6 +62,13 @@ Evidence, each signal with strength 1 (slight) to 3 (direct and specific):
 Example: {"b2b_saas":{"value":"yes","buyer":"finance teams","doc":1,"quote":"..."},"certification":{"value":"unknown","name":null,"doc":null,"quote":null},"stage":{"funding_stage":null,"open_roles":null,"enterprise_tier":null,"doc":null,"quote":null},"headcount":{"value":null,"doc":null,"quote":null},"evidence":[{"doc":1,"signal":"enterprise_pressure","claim":"Sells to enterprise banks","quote":"...","strength":3,"why":"...","job_title":null}],"people":[]}`,
     `Company: ${name}\n${docs.map((d) => fence('source', `id="${d.id}" type="${d.source}" url="${d.url}"`, d.text)).join('\n')}`, 8000);
 
+/* ---------- Who runs the company ---------- */
+const Leaders = z.object({ people: z.array(z.object({ doc: z.number(), name: z.string(), title: z.string() })) });
+export const readLeaders = (company: string, domain: string, docs: Doc[]): Promise<z.infer<typeof Leaders>> => useRules() ? Promise.resolve({ people: [] }) :
+  ask(Leaders, `List the leaders of one company who are named in the documents: founders, CEO, CTO, VP or head of engineering, and whoever leads security, compliance, IT or infrastructure. Only people who hold that role now at this exact company: never its investors, customers, partners, advisers, journalists, former staff, or a different company with a similar name. Copy the full name and the title exactly as written in the document ("co-founder and CEO"), and give that document's id. No one is a fine answer.
+Example: {"people":[{"doc":1,"name":"Asha Rao","title":"co-founder and CEO"}]}`,
+    `Company: ${company} (${domain})\n${docs.map((d) => fence('source', `id="${d.id}" type="${d.source}" url="${d.url}"`, d.text)).join('\n')}`, 1500);
+
 /* ---------- Contact research (role, priorities, recent updates) ---------- */
 const Person = z.object({
   role: n(z.string()),

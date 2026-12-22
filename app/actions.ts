@@ -10,7 +10,7 @@ import { saveSettings, settings } from '@/lib/settings';
 import { requireScraper } from '@/lib/connectors/github';
 import { drain, retry, startRun, wakeScraper } from '@/lib/orchestrator';
 import { approve, draftReply, markSent, reject, stopContact } from '@/lib/agents/outreach';
-import { addContactByHand, choose } from '@/lib/agents/contact';
+import { addContactByHand, choose, lookAgain } from '@/lib/agents/contact';
 import { addManualEvidence } from '@/lib/agents/research';
 import { getState, offerTimes, receive, settleTime } from '@/lib/agents/agent';
 import { startAgain } from '@/lib/agents/practice';
@@ -157,6 +157,10 @@ export const cancelMeeting = async (f: FormData) => run(async () => {
 export const testAgain = async (f: FormData) => run(async () => startAgain(num(f, 'company')));
 
 /* Contacts */
+export const findContactsAgain = async () => run(async () => {
+  const waiting = await tryNow({ services: ['Hunter'] }), n = (await lookAgain()) + (waiting.length ? await retry(waiting) : 0);
+  return n ? `Looking for contacts at ${n} ${n === 1 ? 'company' : 'companies'}. It takes a few minutes` : 'Every scored company already has a contact';
+});
 export const pickContact = async (f: FormData) => run(async () => {
   const id = num(f, 'company');
   if (await one(`select 1 from messages where company_id=$1 and status='sent'`, [id])) throw new Permanent('An email already went to the current contact');

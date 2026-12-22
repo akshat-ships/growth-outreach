@@ -1,6 +1,6 @@
 /** Agent 4, Contact Discovery. Follows the role order, then asks Hunter for the address. Never guesses one. */
 import { isDemo, keys, NotConnected } from '../config';
-import { readPerson, type Doc } from '../ai';
+import { readLeaders, readPerson, type Doc } from '../ai';
 import { getPage } from '../connectors/http';
 import { search, searchOrNone } from '../connectors/sources';
 import { norm, quoteIn } from '../rules/domain';
@@ -10,7 +10,7 @@ import { demoHunter, demoPress } from '../demo/data';
 import { matchRole, rankPeople, rationale, RUNGS, SMALL_TEAM } from '../rules/poc';
 import type { Facts } from '../rules/stage2';
 import { mistake } from './mistakes';
-import { company, enqueue, log, resolveReviews, review, setStatus, type Contact } from './memory';
+import { company, enqueue, log, resolveReviews, review, setStatus, type Company, type Contact } from './memory';
 
 const addPerson = (companyId: number, p: { name: string; title: string; source: string; url?: string | null; email?: string; status?: string; score?: number | null }) =>
   q(`insert into contacts(company_id,name,title,source,source_url,email,email_status,email_score,email_source) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -21,20 +21,75 @@ const addPerson = (companyId: number, p: { name: string; title: string; source: 
 export async function findContact(companyId: number, runId: number | null): Promise<string> {
   const c = await company(companyId);
   if (!isDemo() && !keys.hunter()) throw new NotConnected('Hunter', 'contact emails cannot be found');
-  for (const p of isDemo() ? demoHunter(c.domain) : await hunterPeople(c.domain)) await addPerson(companyId, { ...p, source: 'Hunter' });
-  // Public sources only. No LinkedIn (Session 2): people come from the company's own pages and Hunter.
+  // Public sources only. No LinkedIn (Session 2): people come from Hunter, the company's own pages, funding news and search.
   const headcount = (c.facts as Facts)?.headcount?.value ?? null;
-  const ranked = rankPeople(await q<Contact>('select * from contacts where company_id=$1', [companyId]), headcount);
+  const ladder = async () => rankPeople(await q<Contact>('select * from contacts where company_id=$1 order by id', [companyId]), headcount);
+  const usable = (p: Contact) => !!p.email && p.email_status !== 'invalid';
+  const looked: string[] = [];
+  let hunterDown: unknown = null;
+  const hunter = async (wide: boolean) => { try { for (const p of await hunterPeople(c.domain, wide)) await addPerson(companyId, { ...p, source: 'Hunter' }); } catch (e) { hunterDown = e; } };
+  /** Ask for the address of the best few people who have none, in ladder order. */
+  const addresses = async () => {
+    for (const p of (await ladder()).slice(0, 4)) {
+      if (usable(p)) return;
+      if (p.email || hunterDown || asked.has(p.id)) continue;
+      asked.add(p.id);
+      try { const e = await hunterFind(c.domain, p.name); if (e) await q(`update contacts set email=$2, email_status=$3, email_score=$4, email_source='Hunter' where id=$1`, [p.id, e.email, e.status, e.score]); } catch (e) { hunterDown = e; }
+    }
+  };
+  const asked = new Set<number>(), found = async () => (await ladder()).some(usable);
+
+  if (isDemo()) for (const p of demoHunter(c.domain)) await addPerson(companyId, { ...p, source: 'Hunter' });
+  else {
+    // Cheapest first. Each wider step runs only while nobody on the ladder has an address.
+    await hunter(false); looked.push('Hunter by job title'); await addresses();
+    if (!(await found())) { looked.push('team pages, funding news and search'); await namedLeaders(c); await addresses(); }
+    if (!(await found()) && !hunterDown) { looked.push('Hunter for anyone senior'); await hunter(true); await addresses(); }
+    // Hunter refused or is out of credits: wait for it rather than report that nobody exists. Names found so far are kept.
+    if (hunterDown && !(await found())) throw hunterDown;
+  }
+  const ranked = await ladder(), best = ranked.find(usable) ?? ranked[0];
   await q('update contacts set rank=null, role=null where company_id=$1', [companyId]);
-  for (const p of ranked) await q('update contacts set rank=$2, role=$3, rationale=$4 where id=$1', [p.id, p.match.rank, p.match.role, rationale(p, { top: ranked[0], headcount })]);
+  for (const p of ranked) await q('update contacts set rank=$2, role=$3, rationale=$4 where id=$1', [p.id, p.match.rank, p.match.role, rationale(p, { top: ranked[0], headcount }) + (p.id === best!.id && p.id !== ranked[0].id ? ' No usable email was found for them.' : '')]);
   if (!ranked.length) {
     const small = headcount != null && headcount < SMALL_TEAM;
     await setStatus(companyId, 'contact_unavailable', small ? `A team of about ${headcount}, but no CTO or founder was found` : 'Nobody on the decision-maker ladder was found', 'Contact discovery');
-    await review('contact', `No contact found at ${c.name}`, `Nobody was found for: ${(small ? RUNGS.slice(2) : RUNGS).join('; ')}. The ladder never goes lower than these. Add a person by hand or leave it.`, { companyId });
+    await review('contact', `No contact found at ${c.name}`, `Nobody was found for: ${(small ? RUNGS.slice(2) : RUNGS).join('; ')}.${looked.length ? ` Looked in ${looked.join(', then ')}.` : ''} The ladder never goes lower than these. Add a person by hand or leave it.`, { companyId });
     await mistake(companyId, 'escalation', `No decision-maker found at ${c.name}`);
     return 'Nobody found';
   }
-  return choose(companyId, ranked[0].id, runId);
+  return choose(companyId, best!.id, runId);
+}
+
+/** Leaders named on the company's own team pages, in the funding story, or in search results. A name counts only if it is written there with its title. */
+async function namedLeaders(c: Company) {
+  const docs: Doc[] = [];
+  const add = (source: string, url: string, text: string, basis: Doc['basis']) => { if (text.trim()) docs.push({ id: docs.length + 1, source, url, text: text.slice(0, 7000), basis }); };
+  const read = async (source: string, url: string, about = false) => { try { const p = await getPage(url); if (!about || norm(p.text).includes(norm(c.name))) { add(source, p.url, p.text, 'page'); return true; } } catch { /* try the next place */ } return false; };
+  const origin = `https://${c.domain}`, team = /\/(about|team|company|leadership|people|our-story)(-us|-team)?\/?$/i;
+  let links: string[] = [];
+  try { links = (await getPage(origin)).links.map((l) => l.href).filter((l) => { try { const u = new URL(l); return u.hostname.endsWith(c.domain) && team.test(u.pathname); } catch { return false; } }); } catch { /* fall back to the usual addresses */ }
+  let pages = 0;
+  for (const u of [...new Set([...links, `${origin}/about`, `${origin}/team`, `${origin}/company`])].slice(0, 5)) if (pages < 2 && (await read('Company website', u))) pages++;
+  // Funding stories nearly always quote the founder or CEO.
+  const news = await q<{ url: string; title: string; snippet: string | null }>(`select url, title, snippet from company_sources where company_id=$1 and url not like '%news.google.com%' and source <> 'Your list' order by id limit 4`, [c.id]);
+  let stories = 0;
+  for (const n of news) { add('Funding news', n.url, `${n.title}\n${n.snippet ?? ''}`, 'snippet'); if (stories < 2 && (await read('Funding news', n.url, true))) stories++; }
+  for (const h of (await searchOrNone(`"${c.name}" ${c.domain} (founder OR CEO OR CTO OR "head of security") -site:linkedin.com`, 8)).filter((x) => !/linkedin\.com/i.test(x.link) && norm(`${x.title} ${x.snippet}`).includes(norm(c.name)))) add('Search result', h.link, `${h.title}\n${h.snippet}`, 'snippet');
+  if (!docs.length) return;
+  for (const p of (await readLeaders(c.name, c.domain, docs)).people) {
+    const name = p.name.trim(), says = (x: Doc) => norm(x.text).includes(norm(name)) && norm(x.text).includes(norm(p.title));
+    const d = docs.find((x) => x.id === p.doc && says(x)) ?? docs.find(says); // the right person cited to the wrong page still counts
+    if (!d || !/\s/.test(name) || !matchRole(p.title)) continue;
+    await addPerson(c.id, { name, title: p.title.trim().replace(/^./, (x) => x.toUpperCase()), source: d.source, url: d.url });
+  }
+}
+
+/** Every company still without a usable contact, looked up again with the current steps. */
+export async function lookAgain(): Promise<number> {
+  const rows = await q<{ id: number }>(`select id from companies c where (status='contact_unavailable' or (status='icp_qualified' and exists (select 1 from tasks t where t.company_id=c.id and t.type='contact.find' and t.status in ('blocked','failed')))) and not exists (select 1 from messages m where m.company_id=c.id and m.status='sent')`);
+  for (const r of rows) await enqueue('contact.find', { companyId: r.id }, { companyId: r.id });
+  return rows.length;
 }
 
 /** Make one person the contact, find their email, and say plainly when there isn't one. */
@@ -48,7 +103,7 @@ export async function choose(companyId: number, contactId: number, runId: number
     await q(`update messages set status='discarded' where company_id=$1 and kind='intro' and status='draft' and contact_id<>$2`, [companyId, contactId]);
   });
   let p = (await one<Contact>('select * from contacts where id=$1 and company_id=$2', [contactId, companyId]))!;
-  if (!p.email && !isDemo()) {
+  if (!p.email && !isDemo() && by === 'person') { // the agent has already asked for everyone on the ladder
     const e = await hunterFind(c.domain, p.name);
     if (e) { await q(`update contacts set email=$2, email_status=$3, email_score=$4, email_source='Hunter' where id=$1`, [p.id, e.email, e.status, e.score]); p = (await one<Contact>('select * from contacts where id=$1', [p.id]))!; }
   }
