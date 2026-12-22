@@ -21,6 +21,13 @@ npm run dev        # http://localhost:3000, demo mode with fictional companies
 
 On Overview, press **Start discovery**. Approve a first email in **Review**, open the company and go to its **Conversation** tab, then use **Reply as the prospect** to watch the agent answer, offer times and book the call. Nothing leaves your computer in demo mode.
 
+
+## Demo day
+
+- **Live** shows everything on one screen: companies that fit, the draft to approve, counters, every email, how the agent read the last reply, its action log, meetings and the disagreement score. While it is open, replies are checked every few seconds.
+- **Proof** counts the evidence: scraper accuracy and scoring alignment from your own answers, guardrails, the disagreement trend, and AI cost per booked call. Enter your AI provider's prices there to see rupees instead of tokens.
+- Set **Settings > Test inbox** to the address the judges use before approving any email.
+
 ## Go live
 
 ```bash

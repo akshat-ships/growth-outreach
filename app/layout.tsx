@@ -31,10 +31,10 @@ export default async function Layout({ children }: { children: React.ReactNode }
       </Link>
       <div className="pb-2 lg:flex-1 lg:overflow-y-auto">
         <Nav items={[
-          { href: '/', label: 'Overview', icon: 'overview', count: n!.reviews, group: 'Work' }, { href: '/review', label: 'Review', icon: 'review', count: n!.drafts, group: 'Work' },
+          { href: '/', label: 'Overview', icon: 'overview', count: n!.reviews, group: 'Work' }, { href: '/live', label: 'Live', icon: 'live', group: 'Work' }, { href: '/review', label: 'Review', icon: 'review', count: n!.drafts, group: 'Work' },
           { href: '/inbox', label: 'Inbox', icon: 'inbox', group: 'Work' }, { href: '/meetings', label: 'Meetings', icon: 'meetings', group: 'Work' },
           { href: '/pipeline', label: 'Pipeline', icon: 'pipeline', group: 'Work' }, { href: '/companies', label: 'Companies', icon: 'companies', group: 'Work' },
-          { href: '/discovery', label: 'Discovery', icon: 'discovery', group: 'Engine' }, { href: '/learning', label: 'Learning', icon: 'learning', group: 'Engine' },
+          { href: '/discovery', label: 'Discovery', icon: 'discovery', group: 'Engine' }, { href: '/learning', label: 'Learning', icon: 'learning', group: 'Engine' }, { href: '/proof', label: 'Proof', icon: 'proof', group: 'Engine' },
           { href: '/mistakes', label: 'Errors', icon: 'mistakes', count: n!.errors, group: 'Engine' }, { href: '/crm', label: 'CRM sync', icon: 'crm', group: 'Engine' },
           { href: '/settings', label: 'Settings', icon: 'settings', group: 'Engine' }]} />
       </div>

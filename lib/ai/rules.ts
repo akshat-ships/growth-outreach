@@ -132,7 +132,7 @@ function time(t: string): number | null {
 export function readReply(i: ReplyInput): ReplyRead {
   const t = i.text.trim(), bare = t.replace(/[^\w\s]/g, '').trim().toLowerCase();
   const r = (intent: ReplyRead['intent'], confidence: number, summary: string, x: Partial<ReplyRead> = {}): ReplyRead =>
-    ({ intent, confidence, summary, return_date: null, other_contact: null, slot: null, time: null, timezone_stated: false, questions: [], objection: null, ...x });
+    ({ intent, confidence, summary, return_date: null, other_contact: null, slot: null, time: null, timezone_stated: false, questions: [], objection: null, reason: summary, quote: sentences(t)[0] ?? null, ...x });
   if (i.auto || /\b(out of (the )?office|on leave|annual leave|limited access to email)\b/i.test(t)) {
     const d = day(t.split(/\b(?:until|return\w*|back)\b/i).slice(1).join(' ') || '', i.now);
     return r('out_of_office', 0.95, 'Automatic reply, they are away.', { return_date: d?.toISOString().slice(0, 10) ?? null, other_contact: t.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? null });

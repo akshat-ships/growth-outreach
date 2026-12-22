@@ -5,7 +5,7 @@ import { LABEL } from '@/lib/agents/outreach';
 import { cn } from '@/lib/utils';
 import { When } from './bits';
 
-const INTENT: Record<string, string> = { interested: 'Interested', maybe: 'Maybe', question: 'Question', not_interested: 'Declined', unsubscribe: 'Asked to stop', out_of_office: 'Out of office', accepts_time: 'Accepted a time', suggests_time: 'Suggested a time', declines_times: 'None of the times work', unclear: 'Unclear', bounced: 'Bounced' };
+const INTENT: Record<string, string> = { interested: 'Interested', maybe: 'Hesitant', question: 'Needs more info', not_interested: 'Not interested', unsubscribe: 'Asked to stop', out_of_office: 'Out of office', accepts_time: 'Accepted a time', suggests_time: 'Suggested a time', declines_times: 'None of the times work', unclear: 'Unclear', bounced: 'Bounced' };
 const TOOL: Record<string, string> = { check_calendar: 'checked calendar', find_open_times: 'found times', book_meeting: 'booked', send_email: 'sent email', update_crm: 'logged in CRM', close_lead: 'closed lead', escalate: 'handed to you', done: 'done' };
 
 export function Thread({ messages, contact }: { messages: Message[]; contact: string }) {
@@ -27,7 +27,7 @@ export function Thread({ messages, contact }: { messages: Message[]; contact: st
           {m.analysis.confidence != null && <span className="text-xs text-muted-foreground tnum">{Math.round(m.analysis.confidence * 100)}% sure</span>}
           <span className="text-muted-foreground">{m.analysis.summary}</span></div>
         {!!m.analysis.actions?.length && <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"><Bot className="size-3.5" />{m.analysis.actions.map((a: string, i: number) => <span key={i} className="inline-flex items-center gap-1">{i > 0 && <span aria-hidden>›</span>}{TOOL[a] ?? a}</span>)}</div>}
-        <div className="flex items-center gap-1.5 font-medium">{m.analysis.human ? <Hand className="size-3.5 text-destructive" /> : <Check className="size-3.5 text-success" />}{m.analysis.action}</div>
+        {!m.analysis.action ? <p className="text-xs text-muted-foreground">The agent is working on its answer.</p> : <div className="flex items-center gap-1.5 font-medium">{m.analysis.human ? <Hand className="size-3.5 text-destructive" /> : <Check className="size-3.5 text-success" />}{m.analysis.action}</div>}
       </div> : <p className="mt-2 text-xs text-muted-foreground">The agent is reading this now.</p>)}
     </li>;
   })}</ol>;

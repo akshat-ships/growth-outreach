@@ -191,6 +191,19 @@ export const forgetCorrection = async (f: FormData) => run(async () => {
   return 'Forgotten. Future drafts will not see it';
 });
 
+/* Proof: your own answers, and what the AI costs */
+export const saveCheck = async (f: FormData) => run(async () => {
+  const id = num(f, 'company'), page = str(f, 'page'), fit = str(f, 'fit');
+  if (page === 'yes' || page === 'no') await q(`insert into checks(company_id, page_ok) values($1,$2) on conflict(company_id) do update set page_ok=$2, at=now()`, [id, page === 'yes']);
+  else if (['qualify', 'review', 'drop'].includes(fit)) await q(`insert into checks(company_id, fit) values($1,$2) on conflict(company_id) do update set fit=$2, at=now()`, [id, fit]);
+  else throw new Permanent('Choose an answer');
+});
+export const savePrices = async (f: FormData) => run(async () => {
+  const p = (k: string) => { const n = Number(f.get(k)); if (!Number.isFinite(n) || n < 0 || n > 100_000) throw new Permanent('Enter the price in rupees per million tokens'); return n; };
+  await saveSettings({ priceIn: p('priceIn'), priceOut: p('priceOut') });
+  return 'Prices saved';
+});
+
 /* Settings */
 export const saveSettingsAction = async (f: FormData) => run(async () => {
   const days = str(f, 'followUpDays').split(/[\s,]+/).filter(Boolean).map(Number);

@@ -21,6 +21,8 @@ export type Settings = {
   /** The agent replies, follows up and books on its own. Off: nothing after the first email goes out. */
   autonomous: boolean;
   productFacts: string[];
+  /** What the AI provider charges, in rupees per million tokens. 0 until you enter it. */
+  priceIn: number; priceOut: number;
 };
 export const DEFAULTS: Settings = {
   senderName: 'Growth Lead', senderTitle: 'Growth, Sprinto',
@@ -28,7 +30,7 @@ export const DEFAULTS: Settings = {
   followUpDays: [3, 7, 14], oooDefaultDays: 7,
   gapMinutes: 30, leadHours: 24, slotsToOffer: 3, maxRounds: 5, weeklyCap: 2, maxAgentEmails: 6,
   shortlistSize: 10, qualifyAt: 70, reviewAt: 40, minDrafts: 5, flagAbove: 40,
-  testInbox: '', autonomous: true,
+  testInbox: '', autonomous: true, priceIn: 0, priceOut: 0,
   productFacts: [
     'Sprinto is compliance automation software for SaaS companies.',
     'Sprinto helps companies get certified and stay compliant with SOC 2, ISO 27001 and GDPR.',

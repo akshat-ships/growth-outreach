@@ -267,4 +267,20 @@ create index if not exists incident_events_at on incident_events(at);
 create index if not exists incident_events_incident on incident_events(incident_id, at);
 alter table tasks add column if not exists incident_id int;
 create index if not exists tasks_incident on tasks(incident_id) where incident_id is not null;
+
+-- What each AI call used, so the cost of a booked call can be shown rather than claimed.
+create table if not exists ai_usage (
+  id serial primary key,
+  step text not null, company_id int references companies(id) on delete set null,
+  tokens_in int not null, tokens_out int not null,
+  at timestamptz not null default now()
+);
+create index if not exists ai_usage_company on ai_usage(company_id);
+-- The Growth Lead's own answers, given before seeing the engine's, to measure how often it is right.
+create table if not exists checks (
+  company_id int primary key references companies(id) on delete cascade,
+  page_ok boolean,
+  fit text check (fit in ('qualify','review','drop')),
+  at timestamptz not null default now()
+);
 `;

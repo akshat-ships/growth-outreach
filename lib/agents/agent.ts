@@ -18,6 +18,8 @@ import { company, enqueue, log, message, resolveReviews, review, selectedContact
 import { agentSend, escalate, stopContact } from './outreach';
 import { markReply } from './learning';
 import { mistake } from './mistakes';
+import { quoteIn } from '../rules/domain';
+import { REPLY_LABEL } from '../rules/labels';
 import { recordError, serviceWorked } from '../errors';
 
 /* ---------- The state object: fixed fields, read before and written after every tool ---------- */
@@ -134,10 +136,15 @@ export async function handleReply(messageId: number): Promise<string> {
     text: m.body, subject: m.subject, auto: !!m.facts?.auto, offered: st.times_proposed.map((x) => fmtSlot(x)), now: new Date(m.at), booked: booked ? fmtSlot(booked.start_at) : null,
     thread: t.filter((x) => x.id !== m.id).slice(-6).map((x) => `${x.direction === 'out' ? 'Us' : 'Them'}: ${x.body}`).join('\n\n'),
   });
+  if (!m.analysis?.intent) {
+    if (read.quote && !quoteIn(read.quote, m.body)) read.quote = null; // only their real words are shown as theirs
+    await q('update messages set analysis=$2 where id=$1', [m.id, j(read)]); // shown on the Live page while the agent works, and not read twice on a retry
+    await log('Reply management', `Read their reply: ${REPLY_LABEL[read.intent]}`, { companyId: id });
+  }
   const actions: string[] = [];
   const finish = async (summary: string, human = false) => {
     await q('update messages set analysis=$2 where id=$1', [m.id, j({ ...read, actions, action: summary, human, handled: true })]);
-    await log('Reply management', `${read.summary} ${summary}`, { companyId: id });
+    await log('Reply management', summary, { companyId: id });
     return summary;
   };
   await setState(id, { reply_status: STATUS_OF[read.intent], reply_round: st.reply_round + (read.intent === 'out_of_office' ? 0 : 1) });
@@ -149,9 +156,9 @@ export async function handleReply(messageId: number): Promise<string> {
     const until = back && back > new Date() ? addBusinessDays(back, 1) : addBusinessDays(new Date(), s.oooDefaultDays);
     await q('update companies set snooze_until=$2 where id=$1', [id, until]);
     if (read.other_contact) await review('alt_contact', `${c.name} named someone else`, `${read.other_contact} was given while ${p?.name ?? 'your contact'} is away. Nothing goes to them unless you decide.`, { companyId: id, messageId: m.id });
-    return finish(`Away. Waiting until ${fmtSlot(until).split(',')[0]} before following up.`);
+    return finish(`Chose not to reply: they are away. Waiting until ${fmtSlot(until).split(',')[0]} before following up.`);
   }
-  if (c.suppressed || c.status === 'rejected') { await review('closed_reply', `${c.name} wrote again after declining`, read.summary, { companyId: id, messageId: m.id }); return finish('Closed conversation. Read it and decide whether to reopen.', true); }
+  if (c.suppressed || c.status === 'rejected') { await review('closed_reply', `${c.name} wrote again after declining`, read.summary, { companyId: id, messageId: m.id }); return finish('Chose not to reply: they declined earlier. Read it and decide whether to reopen.', true); }
   if (c.status !== 'meeting_booked') await setStatus(id, 'replied', 'They replied', 'Reply management');
   await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [id]); // drafts written before this reply are out of date
 
@@ -161,15 +168,15 @@ export async function handleReply(messageId: number): Promise<string> {
     await stopContact(id, read.intent === 'unsubscribe' ? 'Asked not to be contacted again' : 'Declined', 'Reply management');
     actions.push('close_lead');
     await enqueue('crm.sync', { companyId: id }, { companyId: id });
-    return finish('Closed. No more emails will be sent.');
+    return finish('Chose not to reply: they said no. No more emails will be sent.');
   }
   if (read.intent === 'unclear' || read.confidence < 0.7) {
     await escalate(id, 'ambiguous', `Unclear reply from ${c.name}`, read.summary);
-    return finish('Handed to you: the reply was not clear enough to act on.', true);
+    return finish('Did not reply. Handed to you: the reply was not clear enough to act on.', true);
   }
-  if (!s.autonomous) { await escalate(id, 'ambiguous', `${c.name} replied`, `${read.summary} The agent is switched off, so this is yours.`); return finish('Agent is off. Handed to you.', true); }
-  if (st.agent_emails >= s.maxAgentEmails && !booked) { await escalate(id, 'stalled', `${c.name}: no booking after ${st.agent_emails} replies`, 'The conversation is going round without a call. Take it from here.'); return finish('Handed to you: too many rounds without a booking.', true); }
-  if (st.reply_round > s.maxRounds && !booked) { await escalate(id, 'stalled', `${c.name}: ${st.reply_round - 1} rounds without agreeing a time`, 'Take it from here.'); return finish('Handed to you after the round limit.', true); }
+  if (!s.autonomous) { await escalate(id, 'ambiguous', `${c.name} replied`, `${read.summary} The agent is switched off, so this is yours.`); return finish('Did not reply: the agent is off. Handed to you.', true); }
+  if (st.agent_emails >= s.maxAgentEmails && !booked) { await escalate(id, 'stalled', `${c.name}: no booking after ${st.agent_emails} replies`, 'The conversation is going round without a call. Take it from here.'); return finish('Did not reply. Handed to you: too many rounds without a booking.', true); }
+  if (st.reply_round > s.maxRounds && !booked) { await escalate(id, 'stalled', `${c.name}: ${st.reply_round - 1} rounds without agreeing a time`, 'Take it from here.'); return finish('Did not reply: the round limit was reached. Handed to you.', true); }
   if (['interested', 'accepts_time', 'suggests_time'].includes(read.intent)) await markReply(id, 'positive');
   if (read.intent === 'declines_times') await setState(id, { times_rejected: [...st.times_rejected, ...st.times_proposed], times_proposed: [] });
   if (c.status === 'replied' && ['interested', 'accepts_time', 'suggests_time', 'declines_times'].includes(read.intent)) await setStatus(id, 'interested', read.summary, 'Reply management');
@@ -241,6 +248,11 @@ export async function handleReply(messageId: number): Promise<string> {
           sent = true;
           await setState(id, { agent_emails: st.agent_emails + 1, last_action: kind });
           obs.push({ tool: 'send_email', result: sentId ? 'sent' : 'held by a guardrail' });
+          // One email per turn, so nothing is left to choose. Logging it in code saves two more model calls before the email goes.
+          await enqueue('crm.sync', { companyId: id }, { companyId: id });
+          await setState(id, { crm_logged: true });
+          actions.push('update_crm');
+          ended = 'Done.';
           break;
         }
         case 'update_crm':
@@ -265,13 +277,13 @@ export async function handleReply(messageId: number): Promise<string> {
     if (invalid >= 3) break;
   }
   // Safety net: a booked call is always confirmed, and a turn never ends without either a reply or a person.
-  if (bookedNow && !sent) { await agentSend(id, 'confirm', confirmText(bookedNow), { safety: true, meeting: bookedNow }); sent = true; }
+  if (bookedNow && !sent) { await agentSend(id, 'confirm', confirmText(bookedNow), { safety: true, turn: m.id, meeting: bookedNow }); sent = true; }
   if (!sent && !ended?.startsWith('Handed') && !ended?.startsWith('Closed')) {
     await escalate(id, 'ambiguous', `The agent did not answer ${c.name}`, `${read.summary} It ended its turn without replying, so this is yours.`, requested ? { time: requested } : undefined);
-    return finish('Handed to you: the agent could not settle on a reply.', true);
+    return finish('Did not reply. Handed to you: the agent could not settle on a reply.', true);
   }
   if (!st.crm_logged || !actions.includes('update_crm')) await enqueue('crm.sync', { companyId: id }, { companyId: id });
-  return finish(ended?.startsWith('Handed') ? 'Handed to you.' : bookedNow ? `Booked for ${bookedNow.when}.` : 'Replied.', !!ended?.startsWith('Handed'));
+  return finish(ended?.startsWith('Handed') ? (sent ? 'Replied, and handed the rest to you.' : 'Did not reply. Handed to you.') : bookedNow ? `Booked for ${bookedNow.when}.` : 'Replied.', !!ended?.startsWith('Handed'));
 }
 
 export type Booked = { when: string; start: string; meet: string | null; same: boolean };

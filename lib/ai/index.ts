@@ -116,14 +116,16 @@ const Reply = z.object({
   return_date: n(z.string()), other_contact: n(z.string()),
   slot: n(z.number()), time: n(z.string()), timezone_stated: z.boolean(),
   questions: z.array(z.string()), objection: n(z.string()),
+  reason: z.string().nullish(), quote: z.string().nullish(),
 });
 export type ReplyRead = z.infer<typeof Reply>;
 export type ReplyInput = { text: string; subject: string; auto: boolean; offered: string[]; thread: string; now: Date; booked: string | null };
 export const readReply = (i: ReplyInput): Promise<ReplyRead> => useRules() ? Promise.resolve(rules.readReply(i)) :
   ask(Reply, `You read a reply to a sales email, in the context of the whole thread. A bare "yes" to "worth a call?" is interested; a bare "yes" when several times were offered doesn't say which, so it's unclear.
-Intents: interested; maybe (hesitant, "not now", "send more info", "what does it cost"); question (asks about the product); not_interested; unsubscribe; out_of_office (automatic, give return_date YYYY-MM-DD if stated, and other_contact if named); accepts_time (slot = number of the offered time); suggests_time (time = ISO 8601 with offset; if no zone given, use +05:30 and timezone_stated false; also for moving a booked call); declines_times (none of the offered times work, no new time given); unclear.
+Intents: interested; maybe (hesitant: has doubts, is comparing tools, "not now", without showing they want to meet); question (wants more information before anything else: "send more info", "what does it cost", asks about the product); not_interested; unsubscribe; out_of_office (automatic, give return_date YYYY-MM-DD if stated, and other_contact if named); accepts_time (slot = number of the offered time); suggests_time (time = ISO 8601 with offset; if no zone given, use +05:30 and timezone_stated false; also for moving a booked call); declines_times (none of the offered times work, no new time given); unclear.
 confidence 0 to 1: below 0.7 whenever a careful colleague might read it differently. questions lists each question they asked. objection is their main hesitation, or null.
-Example: {"intent":"suggests_time","confidence":0.9,"summary":"Asked for Thursday at 3 pm instead","return_date":null,"other_contact":null,"slot":null,"time":"2027-01-07T15:00:00+05:30","timezone_stated":false,"questions":[],"objection":null}`,
+reason says in one short sentence why you chose this intent over the nearest other one. quote is the exact words in their email that decided it, copied word for word (3 to 25 words).
+Example: {"intent":"suggests_time","confidence":0.9,"summary":"Asked for Thursday at 3 pm instead","return_date":null,"other_contact":null,"slot":null,"time":"2027-01-07T15:00:00+05:30","timezone_stated":false,"questions":[],"objection":null,"reason":"Names a time of their own, so they want to meet","quote":"could we do Thursday at 3 pm instead"}`,
     `Now: ${i.now.toISOString()}\nOffered times:\n${i.offered.map((s, k) => `${k + 1}. ${s}`).join('\n') || 'none'}\nBooked call: ${i.booked ?? 'none'}\n${fence('thread', '', i.thread)}\n${fence('email', `automatic="${i.auto}"`, `${i.subject}\n\n${i.text}`)}`, 1200);
 
 export const TOOLS = ['check_calendar', 'find_open_times', 'book_meeting', 'send_email', 'update_crm', 'close_lead', 'escalate', 'done'] as const;

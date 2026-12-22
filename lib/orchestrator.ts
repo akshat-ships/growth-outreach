@@ -13,6 +13,7 @@ import { handleReply, pollReplies } from './agents/agent';
 import { startScraper } from './connectors/github';
 import { syncCrm } from './agents/crm';
 import { capture } from './agents/learning';
+import { forStep } from './ai/usage';
 
 export type Task = { id: number; type: string; payload: any; run_id: number | null; company_id: number | null; attempts: number };
 type Handler = (p: any, t: Task) => Promise<string | void>;
@@ -53,7 +54,7 @@ async function execute(t: Task) {
   try {
     if (!h) throw new Permanent(`Unknown task ${t.type}`);
     if (t.attempts > MAX_ATTEMPTS + 1) throw new Permanent('This step was cut off before it could finish, several times. It probably ran out of time');
-    const result = await h.run(t.payload, t);
+    const result = await forStep(t.type, t.company_id ?? t.payload?.companyId ?? null, () => h.run(t.payload, t));
     await q(`update tasks set status='done', finished_at=now(), result=$2, error=null where id=$1`, [t.id, result ?? null]);
     // A step that now works makes its older failure cards out of date.
     await q(`update reviews set resolved_at=now(), resolution='Worked on a later try' where resolved_at is null
@@ -121,10 +122,10 @@ export async function startRun(trigger: 'schedule' | 'manual' | 'websites', day:
   return r.id;
 }
 
-/** Regular checks: replies every 2 minutes, follow-ups every hour. Safe to call as often as you like. */
-export async function housekeeping() {
+/** Regular checks: replies every 2 minutes (every few seconds while the Live page is open), follow-ups every hour. Safe to call as often as you like. */
+export async function housekeeping(live = false) {
   const due = async (k: string, ms: number) => { const t = await getMeta<number>(k); if (t && Date.now() - t < ms) return false; await setMeta(k, Date.now()); return true; };
-  if (!isDemo() && (await due('last_poll', 120_000))) await enqueue('reply.poll', {});
+  if (!isDemo() && (await due('last_poll', live ? 7_000 : 120_000))) await enqueue('reply.poll', {});
   if (await due('last_sweep', 3_600_000)) { await enqueue('outreach.sweep', {}); await tidyErrors(); }
   const again = await dueForAnotherTry();
   if (again.length) { await retry(again); await wakeScraper().catch((e) => recordError(e, { step: 'github.start', doing: 'Starting the scraper', outcome: 'handed' })); }

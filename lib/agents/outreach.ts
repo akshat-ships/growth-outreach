@@ -49,8 +49,9 @@ export async function draftIntro(companyId: number): Promise<string> {
     if (round === 1 || checks.every((x) => x.ok)) break;
     d = await writeIntro({ ...input, fix: checks.filter((x) => !x.ok).map((x) => x.label) });
   }
+  const subject = d.subject.toLowerCase().includes(c.name.toLowerCase()) ? d.subject : `${c.name} - ${d.subject}`; // always names the company
   await tx(async () => {
-    const id = await saveDraft({ companyId, contactId: p.id, kind: 'intro', subject: d.subject, body, dedupe: `intro:${companyId}:${prior.length}`,
+    const id = await saveDraft({ companyId, contactId: p.id, kind: 'intro', subject, body, dedupe: `intro:${companyId}:${prior.length}`,
       facts: { evidence: d.evidence_used.filter((i) => ev.some((e) => e.id === i)), checks, examples: examples.map((x) => x.id), situation: sit } });
     if (id && c.status !== 'pending_approval') await setStatus(companyId, 'pending_approval', `First email to ${p.name} is ready for you`, 'Outreach');
   });

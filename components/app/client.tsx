@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
-import { CalendarCheck, CircleAlert, Gauge, Inbox, KanbanSquare, Building2, MailCheck, Radar, Settings, Sparkles, RefreshCcw, Loader2 } from 'lucide-react';
+import { Activity, CalendarCheck, ClipboardCheck, CircleAlert, Gauge, Inbox, KanbanSquare, Building2, MailCheck, Radar, Settings, Sparkles, RefreshCcw, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -14,7 +14,7 @@ export function Submit({ children, confirm, pendingText, ...p }: React.Component
   </Button>;
 }
 
-const ICONS = { overview: Gauge, pipeline: KanbanSquare, companies: Building2, review: MailCheck, inbox: Inbox, meetings: CalendarCheck, mistakes: CircleAlert, learning: Sparkles, discovery: Radar, crm: RefreshCcw, settings: Settings } as const;
+const ICONS = { live: Activity, proof: ClipboardCheck, overview: Gauge, pipeline: KanbanSquare, companies: Building2, review: MailCheck, inbox: Inbox, meetings: CalendarCheck, mistakes: CircleAlert, learning: Sparkles, discovery: Radar, crm: RefreshCcw, settings: Settings } as const;
 export type NavItem = { href: string; label: string; icon: keyof typeof ICONS; count?: number; group?: string };
 export function Nav({ items }: { items: NavItem[] }) {
   const p = usePathname();
@@ -33,23 +33,23 @@ export function Nav({ items }: { items: NavItem[] }) {
   </nav>;
 }
 
-/** Keeps the agents moving and the page current while the dashboard is open. */
+/** Keeps the agents moving and the page current while the dashboard is open. The Live page checks for replies every few seconds. */
 export function Live({ busy }: { busy: boolean }) {
-  const router = useRouter(), was = useRef(busy);
+  const router = useRouter(), was = useRef(busy), live = usePathname() === '/live';
   useEffect(() => {
     let stop = false, t: ReturnType<typeof setTimeout>;
     const beat = async () => {
       let n = 0, far = 0;
-      try { const r = await fetch('/api/tick', { method: 'POST' }); if (r.ok) { const j = await r.json(); n = j.pending; far = j.github; } } catch { /* next time */ }
+      try { const r = await fetch(`/api/tick${live ? '?live=1' : ''}`, { method: 'POST' }); if (r.ok) { const j = await r.json(); n = j.pending; far = j.github; } } catch { /* next time */ }
       if (stop) return;
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '');
-      if ((n || far || was.current) && !typing) router.refresh();
+      if (live || ((n || far || was.current) && !typing)) router.refresh();
       was.current = n + far > 0 || (typing && was.current);
-      t = setTimeout(beat, n ? 1500 : was.current ? 5000 : 30_000);
+      t = setTimeout(beat, n ? 1500 : live || was.current ? 5000 : 30_000);
     };
-    t = setTimeout(beat, busy ? 700 : 5000);
+    t = setTimeout(beat, busy || live ? 700 : 5000);
     return () => { stop = true; clearTimeout(t); };
-  }, [busy, router]);
+  }, [busy, live, router]);
   return null;
 }
 
@@ -58,9 +58,13 @@ export function Flash({ text }: { text: string }) {
   useEffect(() => {
     if (!text) return;
     set(text); document.cookie = 'flash=; path=/; max-age=0';
-    const t = setTimeout(() => set(''), text.startsWith('!') ? 9000 : 5000);
-    return () => clearTimeout(t);
   }, [text]);
+  // Timed apart from the prop, so a refresh in between doesn't leave the message up for good.
+  useEffect(() => {
+    if (!show) return;
+    const t = setTimeout(() => set(''), show.startsWith('!') ? 9000 : 5000);
+    return () => clearTimeout(t);
+  }, [show]);
   const bad = show.startsWith('!');
   return <div role="status" aria-live="polite" className="fixed bottom-5 right-5 z-50 max-w-sm">
     {show && <div className={cn('rounded-lg px-4 py-3 text-sm font-medium text-white shadow-lg', bad ? 'bg-destructive' : 'bg-slate-900')}>{bad ? show.slice(1) : show}</div>}
