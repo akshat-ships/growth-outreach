@@ -10,11 +10,13 @@ import { settings, type Settings } from '../settings';
 import { writeFollowUp, writeIntro, type DraftInput } from '../ai';
 import { gmailReady, gmailSend } from '../connectors/google';
 import { HttpError } from '../connectors/http';
+import { compose } from '../booking';
 import { checkDraft, hashOf, words, type Check } from '../rules/email';
-import { addBusinessDays } from '../rules/slots';
+import { addBusinessDays, fmtSlot } from '../rules/slots';
 import { company, dropDrafts, enqueue, log, message, resolveReviews, review, saveDraft, selectedContact, setStatus, thread, type Message } from './memory';
 import { retrieve, situationOf } from './learning';
 import { mistake } from './mistakes';
+import { recordError } from '../errors';
 
 export const LABEL: Record<string, string> = { intro: 'first email', follow_up: 'follow-up', reply: 'reply', slots: 'call times', confirm: 'booking confirmation', incoming: 'reply' };
 const sign = (s: Settings, optOut = true) => `\n\n--\n${s.senderName}\n${s.senderTitle}${optOut && s.optOut ? `\n\n${s.optOut}` : ''}`;
@@ -138,18 +140,22 @@ export async function sendMessage(messageId: number): Promise<string> {
   const prev = await one<Message>(`select * from messages where company_id=$1 and thread_id is not null order by at desc limit 1`, [c.id]);
   if (!isDemo()) await gmailReady();
   if (!(await one(`update messages set status='sending', sent_to=$2 where id=$1 and status='approved' returning id`, [m.id, to]))) return 'Already being sent';
+  const out = compose(m); // the approved text, with the times as buttons
   let sent: { id: string; threadId: string };
   if (isDemo()) sent = { id: `demo-out-${m.id}`, threadId: `demo-${c.id}` };
   else try {
-    sent = await gmailSend({ fromName: s.senderName, to, subject: m.subject, body: m.body, threadId: prev?.thread_id, inReplyTo: prev?.rfc_id });
+    sent = await gmailSend({ fromName: s.senderName, to, subject: m.subject, body: out.text, html: out.html, threadId: prev?.thread_id, inReplyTo: prev?.rfc_id });
   } catch (e) {
+    if (e instanceof HttpError && [401, 403, 429].includes(e.status)) { // not let in, so it did not go out: keep the approval and wait for access
+      await q(`update messages set status='approved' where id=$1`, [m.id]);
+      throw e;
+    }
     if (e instanceof HttpError && e.status >= 400 && e.status < 500) { // refused, so it certainly did not go out
       await q(`update messages set status=$2 where id=$1`, [m.id, m.approved_by === 'person' ? 'draft' : 'failed']);
-      await mistake(c.id, 'failed_step', `Gmail refused the ${LABEL[m.kind]} to ${c.name}`, e.message);
       throw new Permanent(`Gmail refused the email. ${e.message}`);
     }
     // Retrying could send it twice, so a person checks instead (the retry table's one exception for send_email).
-    return unknown(m, `Gmail did not confirm (${(e as Error).message.slice(0, 120)}).`);
+    return unknown(m, `Gmail did not confirm (${(e as Error).message.slice(0, 120)}).`, e);
   }
   await markSent(m.id, sent);
   return `Sent to ${to}`;
@@ -166,9 +172,9 @@ export async function markSent(messageId: number, sent: { id: string | null; thr
     await enqueue('crm.sync', { companyId: c.id }, { companyId: c.id });
   });
 }
-async function unknown(m: Message, why: string) {
+async function unknown(m: Message, why: string, e: unknown = new Error(why)) {
   await q(`update messages set status='send_unknown' where id=$1`, [m.id]);
-  await mistake(m.company_id, 'failed_step', 'An email may or may not have gone out', why);
+  await recordError(e, { step: 'outreach.send', doing: 'Sending an email', outcome: 'handed', companyId: m.company_id });
   await review('send_unknown', 'Check whether an email went out', `${why} Look in your Gmail Sent folder, then say what you found. It will not be sent twice.`, { companyId: m.company_id, messageId: m.id });
   return 'Send not confirmed, waiting for a person';
 }
@@ -222,10 +228,12 @@ export async function sendFollowUp(companyId: number, attempt: number): Promise<
   const intro = t.find((m) => m.kind === 'intro');
   const ev = (await q(`select claim, quote, id from evidence where company_id=$1 order by strength desc`, [companyId])).filter((e) => !(intro?.facts?.evidence ?? []).includes(e.id));
   const offering = (await one<{ times_proposed: string[] }>('select times_proposed from agent_state where company_id=$1', [companyId]))?.times_proposed ?? [];
+  const still = offering.filter((x) => +new Date(x) > Date.now() + s.leadHours * 36e5);
   const angle = t.some((m) => m.kind === 'slots') && offering.length ? 'a check on whether any of the times offered works, or another time is better' : ANGLES[Math.min(attempt - 1, ANGLES.length - 1)];
   const text = await writeFollowUp({ name: p.name, company: c.name, attempt, of: s.followUpDays.length, angle, evidence: ev.slice(0, 3).map((e) => `${e.claim} ("${e.quote}")`), productFacts: s.productFacts,
     thread: t.map((m) => `${m.direction === 'out' ? 'Us' : 'Them'}: ${m.body}`).join('\n\n') });
-  await agentSend(companyId, 'follow_up', text, { attempt });
+  const times = offering.length && still.length ? `\n\nThe times I offered:\n\n${still.map((x) => `- ${fmtSlot(x)}`).join('\n')}` : '';
+  await agentSend(companyId, 'follow_up', text + times, { attempt, ...(offering.length ? { slots: still, open_times: true } : {}) });
   await q(`insert into agent_state(company_id, follow_ups, last_action) values($1,$2,'follow_up') on conflict(company_id) do update set follow_ups=$2, last_action='follow_up', updated_at=now()`, [companyId, attempt]);
   return `Follow-up ${attempt} sent`;
 }

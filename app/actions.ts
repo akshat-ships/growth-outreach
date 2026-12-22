@@ -17,6 +17,7 @@ import { overrule } from '@/lib/agents/qualification';
 import { company, enqueue, log, resolveReviews, setStatus, thread } from '@/lib/agents/memory';
 import { disconnectGoogle } from '@/lib/connectors/google';
 import { prepareHubspot } from '@/lib/connectors/hubspot';
+import { classify, markFixed, recordError, tryNow } from '@/lib/errors';
 import { testAccounts } from '@/lib/doctor';
 import { SIGNALS } from '@/lib/rules/stage2';
 import { toDomain } from '@/lib/rules/domain';
@@ -32,7 +33,11 @@ async function run(fn: () => Promise<string | void>) {
   const jar = await cookies();
   if (needsSetup() || !(open() || valid(jar.get(COOKIE)?.value))) redirect('/login');
   let msg: string | void;
-  try { msg = await fn(); } catch (e) { msg = `!${(e as Error).message.slice(0, 300)}`; }
+  try { msg = await fn(); } catch (e) {
+    const f = classify(e);
+    if (f.kind !== 'data') await recordError(e, { step: 'app.action', doing: 'Something you pressed', outcome: 'gave_up' });
+    msg = f.kind === 'unexpected' ? `!That didn't work, and it's logged under Errors. ${f.message.slice(0, 200)}` : `!${(e as Error).message.slice(0, 300)}`;
+  }
   if (msg) jar.set('flash', msg, { path: '/', maxAge: 30, sameSite: 'lax' });
   after(() => drain());
   revalidatePath('/', 'layout');
@@ -208,9 +213,18 @@ export const hubspotFields = async () => run(async () => {
   if (!keys.hubspot()) throw new Permanent('Add HUBSPOT_TOKEN first');
   await prepareHubspot();
   // Updates that failed for want of these fields can go through now.
+  await tryNow({ services: ['HubSpot'] });
   const failed = (await q<{ id: number }>(`select id from tasks where type='crm.sync' and status in ('failed','blocked')`)).map((t) => t.id);
   const n = failed.length ? await retry(failed) : 0;
   if (failed.length) await q(`update reviews set resolved_at=now(), resolution='Retried after adding HubSpot fields' where resolved_at is null and (payload->>'taskId')::int = any($1)`, [failed]);
   return `Fields added to HubSpot${n ? `. Retrying ${n} CRM ${n === 1 ? 'update' : 'updates'}` : ''}`;
 });
-export const checkAccounts = async () => run(async () => { const r = await testAccounts(), bad = r.filter((x) => !x.ok).length; return bad ? `!${bad} of ${r.length} checks did not pass` : 'Every account works'; });
+const SERVICES: Record<string, string[]> = { 'AI model': ['AI model'], 'Web search': ['Serper'], Hunter: ['Hunter'], Google: ['Google', 'Gmail', 'Google Calendar'], HubSpot: ['HubSpot'], 'GitHub Actions': ['GitHub'] };
+/* Errors */
+export const retryError = async (f: FormData) => run(async () => { const n = await retry(await tryNow({ id: num(f, 'incident') })); return `Trying again${n ? ` with ${n} ${n === 1 ? 'step' : 'steps'}` : ''}${await wakeScraper()}`; });
+export const fixError = async (f: FormData) => run(async () => { const n = await retry(await markFixed(num(f, 'incident'), str(f, 'note', 300))); return n ? `Saved. ${n} waiting ${n === 1 ? 'step is' : 'steps are'} trying again` : 'Marked as fixed'; });
+
+export const checkAccounts = async () => run(async () => { const r = await testAccounts(), bad = r.filter((x) => !x.ok).length;
+  await retry(await tryNow({ services: r.filter((x) => x.ok).flatMap((x) => SERVICES[x.name] ?? []) }));
+  // Work waiting on an account that now passes can go.
+  return bad ? `!${bad} of ${r.length} checks did not pass` : 'Every account works'; });

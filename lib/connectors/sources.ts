@@ -2,6 +2,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import { keys } from '../config';
 import { api, getText, HttpError } from './http';
+import { recordError, serviceWorked } from '../errors';
 import { normName } from '../rules/domain';
 
 export type Item = { source: 'TechCrunch' | 'Dealroom' | 'Google News'; title: string; url: string; text: string; published: string | null };
@@ -41,7 +42,9 @@ export async function search(query: string, num = 8): Promise<Hit[]> {
 }
 /** Search that never stops a step: a refused key or an outage just means no extra results this time. */
 export async function searchOrNone(query: string, num = 8): Promise<Hit[]> {
-  try { return await search(query, num); } catch (e: any) { console.warn(`Web search skipped: ${String(e?.message ?? e).slice(0, 160)}`); return []; }
+  if (!keys.serper()) return [];
+  try { const r = await search(query, num); await serviceWorked('Serper'); return r; }
+  catch (e: any) { console.warn(`Web search skipped: ${String(e?.message ?? e).slice(0, 160)}`); await recordError(e, { step: 'web.search', doing: 'Web search', outcome: 'skipped' }); return []; }
 }
 export async function dealroom(): Promise<Item[]> {
   const hits = await search('site:dealroom.co "Series A" OR "Series B" OR "Series C" B2B SaaS company funding', 10);

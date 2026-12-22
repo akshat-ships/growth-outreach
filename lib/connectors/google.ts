@@ -45,15 +45,20 @@ async function auth(what: string) {
 
 const clean = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 const b64 = (s: string) => `=?UTF-8?B?${Buffer.from(clean(s)).toString('base64')}?=`;
-export function mime(m: { from: string; fromName: string; to: string; subject: string; body: string; inReplyTo?: string | null }) {
+export function mime(m: { from: string; fromName: string; to: string; subject: string; body: string; html?: string | null; inReplyTo?: string | null }) {
   if (!/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(m.to)) throw new Permanent('The recipient address is not valid');
   return [`From: ${b64(m.fromName)} <${m.from}>`, `To: ${m.to}`, `Subject: ${b64(m.subject)}`,
     ...(m.inReplyTo ? [`In-Reply-To: ${clean(m.inReplyTo)}`, `References: ${clean(m.inReplyTo)}`] : []),
-    'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
-    Buffer.from(m.body).toString('base64').replace(/.{76}/g, '$&\r\n')].join('\r\n');
+    'MIME-Version: 1.0', ...(m.html ? both(m.body, m.html) : part('plain', m.body))].join('\r\n');
+}
+const part = (type: 'plain' | 'html', s: string) => [`Content-Type: text/${type}; charset=UTF-8`, 'Content-Transfer-Encoding: base64', '', Buffer.from(s).toString('base64').replace(/.{76}/g, '$&\r\n')];
+/** Plain text first, HTML second: mail apps show the last version they can. The parts are base64, so they can't contain the boundary. */
+function both(text: string, html: string) {
+  const b = `=_${randomBytes(12).toString('hex')}`;
+  return [`Content-Type: multipart/alternative; boundary="${b}"`, '', `--${b}`, ...part('plain', text), `--${b}`, ...part('html', html), `--${b}--`, ''];
 }
 export async function gmailReady() { await auth('email cannot be sent'); }
-export async function gmailSend(m: { fromName: string; to: string; subject: string; body: string; threadId?: string | null; inReplyTo?: string | null }) {
+export async function gmailSend(m: { fromName: string; to: string; subject: string; body: string; html?: string | null; threadId?: string | null; inReplyTo?: string | null }) {
   const a = await auth('email cannot be sent');
   const raw = Buffer.from(mime({ ...m, from: a.email })).toString('base64url');
   const r = await api('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { label: 'Gmail', method: 'POST', safe: false, headers: a.headers, body: JSON.stringify({ raw, ...(m.threadId ? { threadId: m.threadId } : {}) }) });
@@ -101,7 +106,9 @@ export async function calendarCreate(e: { id: string; start: Date; end: Date; ti
     return out(await api(`${CAL}/calendars/primary/events?sendUpdates=all&conferenceDataVersion=1`, { label: 'Google Calendar', method: 'POST', safe: false, headers: a.headers, body: JSON.stringify(body) }));
   } catch (x) {
     if (!(x instanceof HttpError && x.status === 409)) throw x;
-    return out(await api(`${CAL}/calendars/primary/events/${e.id}`, { label: 'Google Calendar', headers: a.headers }));
+    // An earlier try did reach Google. Use that event, moved to this time if they have since chosen another.
+    const was = await api(`${CAL}/calendars/primary/events/${e.id}`, { label: 'Google Calendar', headers: a.headers });
+    return was.start?.dateTime && +new Date(was.start.dateTime) !== +e.start ? calendarMove(e.id, e.start, e.end) : out(was);
   }
 }
 /** Move a booked call. Google emails the attendee the new time. Safe to repeat. */

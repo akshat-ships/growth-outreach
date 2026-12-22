@@ -21,6 +21,7 @@ export function Thread({ messages, contact }: { messages: Message[]; contact: st
         <When d={m.at} className="ml-auto" />
       </div>
       <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed">{m.body}</div>
+      {ours && !!m.facts?.slots?.length && <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">Sent with each time as a button that opens their booking page.</p>}
       {!ours && (m.analysis ? <div className="mt-3 grid gap-1.5 border-t border-border/70 pt-3 text-[13px]">
         <div className="flex flex-wrap items-center gap-2"><Badge tone={m.analysis.human ? 'danger' : 'info'}>{INTENT[m.analysis.intent] ?? m.analysis.intent}</Badge>
           {m.analysis.confidence != null && <span className="text-xs text-muted-foreground tnum">{Math.round(m.analysis.confidence * 100)}% sure</span>}

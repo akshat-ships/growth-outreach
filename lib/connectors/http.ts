@@ -4,17 +4,22 @@ import { parse } from 'node-html-parser';
 
 export const UA = 'GrowthOpsResearch/1.0 (company research for B2B outreach)';
 
-export class HttpError extends Error { constructor(public status: number, m: string) { super(m); } }
+export class HttpError extends Error { constructor(public status: number, m: string, public service: string | null = null, public waitSeconds: number | null = null) { super(m); } }
+/** The service never answered: a timeout, a dropped connection, or no network. */
+export class NoAnswer extends Error { constructor(public service: string, m: string) { super(m); this.name = 'NoAnswer'; } }
 
 /** JSON call to a known API. Retries only rate limits and server errors, and only when the call is safe to repeat. */
 export async function api<T = any>(url: string, o: RequestInit & { label: string; safe?: boolean; timeoutMs?: number }): Promise<T> {
   const safe = o.safe ?? (!o.method || o.method === 'GET');
   for (let i = 0; ; i++) {
-    const r = await fetch(url, { ...o, signal: AbortSignal.timeout(o.timeoutMs ?? 30_000) });
+    let r: Response;
+    try { r = await fetch(url, { ...o, signal: AbortSignal.timeout(o.timeoutMs ?? 30_000) }); }
+    catch (e: any) { throw new NoAnswer(o.label, `${o.label} did not answer (${e?.cause?.code ?? e?.name ?? 'network error'}: ${String(e?.message ?? '').slice(0, 120)})`); }
     if (r.ok) return (r.status === 204 ? null : await r.json()) as T;
     const body = (await r.text()).slice(0, 300);
     if (safe && i < 2 && (r.status === 429 || r.status >= 500)) { await new Promise((s) => setTimeout(s, 1000 * 2 ** i)); continue; }
-    throw new HttpError(r.status, `${o.label} returned ${r.status}: ${body}`);
+    const after = Number(r.headers.get('retry-after'));
+    throw new HttpError(r.status, `${o.label} returned ${r.status}: ${body}`, o.label, after > 0 ? Math.min(after, 6 * 3600) : null);
   }
 }
 

@@ -90,6 +90,8 @@ After the first email, the agent carries a state object for each company: reply 
 | Out of office | Waits until they're back |
 | No reply | Follow-ups after 3, 7 and 14 working days, then hands over to you |
 
+**Times are buttons.** Emails that offer times show each one as a button. It opens that person's own booking page with the time already chosen, and one press books it, sends the Meet invite and updates HubSpot. The page also shows every other open time, in the visitor's time zone, and lets them move the call later. Opening a link never books anything, because mail scanners open links too. Links are signed for one person, last 30 days, and stop working if they opt out. They need `APP_URL` to be your https address and `APP_SECRET` to be set; otherwise the email lists the times as text. First emails stay plain text with no links, which helps them reach the inbox.
+
 **Guardrails.** Every email the agent writes is checked before it's sent: no links, prices, discounts, percentages, guarantees or placeholders, under 180 words, and nothing from your avoid list. An email that fails is held for you instead. You can pause the agent in Settings, and it never retries a send after a failure, so nobody gets the same email twice.
 
 **Escalations** (the only things that come to you): an unclear reply, a question outside the approved facts, a guardrail hold, too many rounds or agent emails, a bounce, or no contact found.
@@ -100,12 +102,28 @@ Every first email you approve, edit or reject is stored as a correction. Each co
 
 **Learning** shows the disagreement score: how much you change drafts, from 0 to 100, by contact role and week. It also holds the corrections library and the fixed rules.
 
-**Mistakes** lists everything that went wrong, in one place: rejected drafts, wrong contacts, bounces, negative replies, guardrail holds, rubric overrules and failed steps. It also shows what the engine does with each kind.
+**Errors > Wrong calls** lists what the agents got wrong: rejected drafts, wrong contacts, bounces, negative replies, guardrail holds and rubric overrules. It also shows what the engine does with each kind.
+
+## When something breaks
+
+Errors are grouped by cause. If HubSpot refuses ten updates, that's one problem and one card, not ten.
+
+| Kind | Example | What the engine does |
+|---|---|---|
+| Access | A refused key, an expired Google sign-in | Holds the work. One step tries again after 15 minutes, then 1 hour, then every 2 hours |
+| Limit | No credit left, too many requests | Waits as long as the service asks, then carries on |
+| Outage | A timeout or a server error | Tries 3 times, then holds the work and checks after 5, 15 and 60 minutes, then every 2 hours |
+| Couldn't be done | A contact with no email | Stops and asks you, because repeating it would fail the same way |
+| Unexpected | A fault in the app | Tries 3 times, then stops and tells you |
+
+When a held step works, everything waiting behind it runs, and the card clears. Outages and limits only reach **Needs you** if they last over an hour. An email that Gmail may already have sent is never retried.
+
+**Errors > System errors** shows open problems, what the engine is doing about each, how many fixed themselves, and how long they took. If you note what fixed a problem, the note is shown if it comes back. Keys and email addresses are removed before anything is logged. A banner appears if GitHub hasn't woken the agent for 3 hours.
 
 ## Develop
 
 ```bash
-npm test           # 94 tests, using an in-memory database and mocked services
+npm test           # 115 tests, using an in-memory database and mocked services
 npx tsc --noEmit
 npm run build
 ```

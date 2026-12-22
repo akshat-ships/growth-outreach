@@ -1,8 +1,9 @@
 /** Central orchestration: one durable queue, retries, dependencies and stop points. */
-import { isDemo, NotConnected, Permanent, scrapesOnGithub } from './config';
+import { isDemo, Permanent, scrapesOnGithub } from './config';
+import { classify, dueForAnotherTry, HELD, recordError, showCard, stepWorked, tidyErrors, tryNow } from './errors';
 import { getMeta, one, q, setMeta } from './db';
 import { ist, istDay } from './rules/slots';
-import { enqueue, log, review } from './agents/memory';
+import { enqueue, log } from './agents/memory';
 import { discover } from './agents/discovery';
 import { research } from './agents/research';
 import { qualify } from './agents/qualification';
@@ -43,7 +44,7 @@ const MAX_ATTEMPTS = 3;
 async function claim(types: string[]): Promise<Task | undefined> {
   // A task still "running" after 10 minutes belonged to a process that died.
   return one<Task>(`update tasks set status='running', attempts=attempts+1, locked_at=now() where id = (
-      select id from tasks where type = any($1) and ((status='queued' and run_after <= now()) or (status='running' and locked_at < now() - interval '10 minutes'))
+      select id from tasks where type = any($1) and not ${HELD} and ((status='queued' and run_after <= now()) or (status='running' and locked_at < now() - interval '10 minutes'))
       order by run_after, id for update skip locked limit 1) returning *`, [types]);
 }
 
@@ -51,25 +52,27 @@ async function execute(t: Task) {
   const h = AGENTS[t.type];
   try {
     if (!h) throw new Permanent(`Unknown task ${t.type}`);
+    if (t.attempts > MAX_ATTEMPTS + 1) throw new Permanent('This step was cut off before it could finish, several times. It probably ran out of time');
     const result = await h.run(t.payload, t);
     await q(`update tasks set status='done', finished_at=now(), result=$2, error=null where id=$1`, [t.id, result ?? null]);
     // A step that now works makes its older failure cards out of date.
     await q(`update reviews set resolved_at=now(), resolution='Worked on a later try' where resolved_at is null
       and coalesce(company_id,0) = coalesce($1::int,0) and (kind = $2 or (kind like 'connect:%' and payload->>'taskType' = $3))`, [t.company_id ?? null, `failed:${t.type}`, t.type]);
+    await retry(await stepWorked(t));
   } catch (e: any) {
-    const msg = String(e?.message ?? e).slice(0, 500);
-    const blocked = e instanceof NotConnected, final = blocked || e instanceof Permanent || t.attempts >= MAX_ATTEMPTS;
-    if (!final) {
-      const wait = 20 * 3 ** (t.attempts - 1);
+    const f = classify(e), msg = f.message, agent = h?.agent ?? 'Orchestrator', at = { step: t.type, doing: agent, companyId: t.company_id, taskId: t.id };
+    if ((f.kind === 'outage' || f.kind === 'unexpected') && t.attempts < MAX_ATTEMPTS) {
+      const i = await recordError(e, { ...at, outcome: 'retrying' });
       await q(`update tasks set status = case when exists(select 1 from tasks o where o.key=tasks.key and o.status='queued') then 'done' else 'queued' end,
-               run_after=now() + make_interval(secs => $2), error=$3 where id=$1`, [t.id, wait, msg]);
+               run_after=now() + make_interval(secs => $2), error=$3, incident_id=$4 where id=$1`, [t.id, 20 * 3 ** (t.attempts - 1), msg, i?.id ?? null]);
       return;
     }
-    await q(`update tasks set status=$2, finished_at=now(), error=$3 where id=$1`, [t.id, blocked ? 'blocked' : 'failed', msg]);
-    await log(h?.agent ?? 'Orchestrator', `Stopped: ${msg}`, { companyId: t.company_id ?? undefined, runId: t.run_id });
-    await review(blocked ? `connect:${(e as NotConnected).service}` : `failed:${t.type}`,
-      blocked ? `Connect ${(e as NotConnected).service} to continue` : `${h?.agent ?? 'A step'} could not finish`, msg,
-      { companyId: blocked ? undefined : t.company_id ?? undefined, payload: { taskId: t.id, taskType: t.type } });
+    // A service problem holds the work until the service is back. Anything else would fail the same way again.
+    const waits = f.kind === 'connection' || f.kind === 'limit' || f.kind === 'outage';
+    const i = await recordError(e, { ...at, outcome: waits ? 'waiting' : 'gave_up' });
+    await q(`update tasks set status=$2, finished_at=now(), error=$3, incident_id=$4 where id=$1`, [t.id, waits ? 'blocked' : 'failed', msg, i?.id ?? null]);
+    await log(agent, `${waits ? 'Waiting' : 'Stopped'}: ${msg}`, { companyId: t.company_id ?? undefined, runId: t.run_id });
+    if (i) await showCard(i.id);
   }
 }
 
@@ -97,15 +100,17 @@ export function drain(budgetMs = 240_000, workers = 3, types = appTypes()): Prom
   return g.__gopsDrain;
 }
 
-/** Put blocked or failed work back in the queue, for example after adding a key. */
+/** Put waiting or failed work back in the queue, for example after adding a key. */
 export async function retry(taskIds: number[] | 'blocked') {
-  const rows = taskIds === 'blocked' ? await q<Task>(`select * from tasks where status='blocked'`) : await q<Task>(`select * from tasks where id = any($1) and status in ('blocked','failed')`, [taskIds]);
-  for (const t of rows) {
-    await q(`update tasks set status='done', result='Retried' where id=$1`, [t.id]);
-    await enqueue(t.type, t.payload, { companyId: t.company_id ?? undefined, runId: t.run_id });
+  const ids = taskIds === 'blocked' ? [...(await tryNow()), ...(await q<Task>(`select id from tasks where status='blocked'`)).map((t) => t.id)] : taskIds;
+  let n = 0;
+  for (const id of [...new Set(ids)]) {
+    const t = await one(`update tasks set status='queued', attempts=0, run_after=now(), finished_at=null where id=$1 and status in ('blocked','failed')
+      and not exists (select 1 from tasks o where o.key=tasks.key and o.status='queued') returning id`, [id]);
+    if (t) n++; else await q(`update tasks set status='done', result='Already queued again' where id=$1 and status in ('blocked','failed')`, [id]);
   }
   if (taskIds === 'blocked') await q(`update reviews set resolved_at=now(), resolution='Retried' where kind like 'connect:%' and resolved_at is null`);
-  return rows.length;
+  return n;
 }
 
 export async function startRun(trigger: 'schedule' | 'manual' | 'websites', day: string, websites?: string[]): Promise<number | null> {
@@ -120,7 +125,9 @@ export async function startRun(trigger: 'schedule' | 'manual' | 'websites', day:
 export async function housekeeping() {
   const due = async (k: string, ms: number) => { const t = await getMeta<number>(k); if (t && Date.now() - t < ms) return false; await setMeta(k, Date.now()); return true; };
   if (!isDemo() && (await due('last_poll', 120_000))) await enqueue('reply.poll', {});
-  if (await due('last_sweep', 3_600_000)) await enqueue('outreach.sweep', {});
+  if (await due('last_sweep', 3_600_000)) { await enqueue('outreach.sweep', {}); await tidyErrors(); }
+  const again = await dueForAnotherTry();
+  if (again.length) { await retry(again); await wakeScraper().catch((e) => recordError(e, { step: 'github.start', doing: 'Starting the scraper', outcome: 'handed' })); }
 }
 /** Local stand-in for the hosted cron: weekdays from 8:00 AM IST, once, catching up until noon if the computer was asleep. */
 export async function localSchedule(now = new Date()) {
@@ -131,11 +138,11 @@ export async function localSchedule(now = new Date()) {
 /** Work under way: here in the app, and waiting for or running on GitHub. */
 export async function pending(): Promise<{ app: number; github: number }> {
   return (await one<{ app: number; github: number }>(`select count(*) filter (where type = any($1))::int app, count(*) filter (where not type = any($1))::int github
-    from tasks where status='running' or (status='queued' and run_after < now() + interval '2 minutes')`, [appTypes()]))!;
+    from tasks where status='running' or (status='queued' and run_after < now() + interval '2 minutes' and not ${HELD})`, [appTypes()]))!;
 }
 /** Start the GitHub job if there is scraping to do. The work stays queued if GitHub says no. */
 export async function wakeScraper() {
-  if (!scrapesOnGithub() || !(await one(`select 1 from tasks where status='queued' and type = any($1)`, [SCRAPE]))) return '';
+  if (!scrapesOnGithub() || !(await one(`select 1 from tasks where status='queued' and type = any($1) and not ${HELD}`, [SCRAPE]))) return '';
   try { await startScraper(); return '. GitHub Actions is starting, which usually takes a minute'; }
   catch (e) { throw new Permanent(`The work is queued, but GitHub Actions could not be started: ${(e as Error).message.slice(0, 160)}`); }
 }

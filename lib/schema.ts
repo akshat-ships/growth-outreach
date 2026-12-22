@@ -234,4 +234,37 @@ create table if not exists tasks (
 );
 create unique index if not exists tasks_one_queued on tasks(key) where status = 'queued';
 create index if not exists tasks_ready on tasks(status, run_after);
+
+-- One row per underlying problem, however many steps or companies it hits.
+create table if not exists incidents (
+  id serial primary key,
+  fingerprint text not null unique,
+  kind text not null check (kind in ('connection','limit','outage','data','unexpected')),
+  service text, steps text[] not null default '{}',
+  title text not null, message text not null,
+  status text not null default 'open' check (status in ('open','resolved')),
+  count int not null default 1,
+  opens int not null default 1,
+  first_at timestamptz not null default now(),
+  opened_at timestamptz not null default now(),
+  last_at timestamptz not null default now(),
+  hold_until timestamptz, holds int not null default 0,
+  touched_at timestamptz,
+  resolved_at timestamptz, resolution text check (resolution in ('itself','you','quiet')),
+  fix_note text
+);
+-- Every time it happened, and what the engine did about it.
+create table if not exists incident_events (
+  id serial primary key,
+  incident_id int not null references incidents(id) on delete cascade,
+  company_id int references companies(id) on delete set null, task_id int,
+  step text not null, message text not null default '',
+  outcome text not null check (outcome in ('retrying','waiting','gave_up','skipped','handed','resolved_itself','resolved_you','resolved_quiet')),
+  took_seconds int,
+  at timestamptz not null default now()
+);
+create index if not exists incident_events_at on incident_events(at);
+create index if not exists incident_events_incident on incident_events(incident_id, at);
+alter table tasks add column if not exists incident_id int;
+create index if not exists tasks_incident on tasks(incident_id) where incident_id is not null;
 `;

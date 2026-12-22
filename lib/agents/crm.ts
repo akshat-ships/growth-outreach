@@ -40,8 +40,8 @@ export async function syncCrm(companyId: number): Promise<string> {
   const attach = async (type: string, id: string) => { const co = await known('company'), ct = await known('contact'); if (co) await hs.link(type, id, 'companies', co); if (ct) await hs.link(type, id, 'contacts', ct); return id; };
   for (const m of t) await once('email', `${m.direction === 'out' ? `Sent the ${LABEL[m.kind]}` : `They replied: ${m.analysis?.summary ?? 'not read yet'}`}`, `msg:${m.id}`,
     async () => attach('notes', await hs.createNote(`${m.direction === 'out' ? 'Email sent' : 'Reply received'}: ${esc(m.subject)}<br><br>${esc(m.body).replace(/\n/g, '<br>')}`, new Date(m.at))));
-  if (meeting) await once('meeting', `Introductory call, ${fmtSlot(meeting.start_at)}`, `meeting:${meeting.id}`,
-    async () => attach('meetings', await hs.createMeeting(`${c.name} and Sprinto: introductory call`, new Date(meeting.start_at), new Date(meeting.end_at))));
+  if (meeting) await once('meeting', `Introductory call, ${fmtSlot(meeting.start_at)}`, `meeting:${meeting.id}:${+new Date(meeting.start_at)}`,
+    async () => { const was = await known('meeting'); return was ? hs.moveMeeting(was, new Date(meeting.start_at), new Date(meeting.end_at)) : attach('meetings', await hs.createMeeting(`${c.name} and Sprinto: introductory call`, new Date(meeting.start_at), new Date(meeting.end_at))); });
   return `${n} CRM updates`;
 }
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

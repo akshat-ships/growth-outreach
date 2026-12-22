@@ -42,6 +42,18 @@ export function findSlots(o: { busy: Range[]; calls: Range[]; gapMinutes: number
   return out;
 }
 
+/** Every open start on the half hour, for the booking page. */
+export function openSlots(o: { busy: Range[]; calls: Range[]; gapMinutes: number; notBefore: Date }, workingDays = 10): Date[] {
+  const out: Date[] = [], l = ist(o.notBefore), day0 = Date.UTC(l.getUTCFullYear(), l.getUTCMonth(), l.getUTCDate());
+  for (let d = 0, left = workingDays; left > 0 && d < 30; d++) {
+    const w = new Date(day0 + d * DAY).getUTCDay();
+    if (w === 0 || w === 6) continue;
+    left--;
+    for (let m = 600; m + CALL_MINUTES <= 1080; m += 30) { const s = fromIst(day0 + d * DAY, m); if (!checkSlot(s, o)) out.push(s); }
+  }
+  return out;
+}
+
 const D = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const clock = (d: Date) => `${d.getUTCHours() % 12 || 12}:${String(d.getUTCMinutes()).padStart(2, '0')} ${d.getUTCHours() < 12 ? 'AM' : 'PM'}`;

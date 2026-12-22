@@ -5,7 +5,8 @@
  * Logs on a public repository are public, so this prints counts and never names or addresses.
  */
 import { isDemo, keys } from '../lib/config';
-import { closeDb, one, q } from '../lib/db';
+import { closeDb, one, q, setMeta } from '../lib/db';
+import { HELD } from '../lib/errors';
 import { drain, PREPARE, SCRAPE, startRun } from '../lib/orchestrator';
 import { istDay } from '../lib/rules/slots';
 
@@ -18,6 +19,7 @@ async function main() {
   if (!keys.serper()) console.log('::warning::SERPER_API_KEY is not set, so Dealroom, G2, Indeed and Wellfound are skipped');
   if (!keys.hunter()) console.log('::warning::HUNTER_API_KEY is not set, so contacts are left for the app to find');
 
+  await setMeta('beat:scrape', Date.now());
   const start = process.env.START;
   if (start === 'schedule' || start === 'manual') {
     const id = await startRun(start, istDay());
@@ -30,7 +32,7 @@ async function main() {
   for (;;) {
     done += await drain(stop - Date.now(), 3, types);
     // Failed steps are retried after a short wait, so stay for those.
-    const next = (await one<{ at: Date | null }>(`select min(run_after) at from tasks where status='queued' and type = any($1)`, [types]))?.at;
+    const next = (await one<{ at: Date | null }>(`select min(run_after) at from tasks where status='queued' and type = any($1) and not ${HELD}`, [types]))?.at;
     if (!next || +new Date(next) + 5000 > stop) break;
     await new Promise((r) => setTimeout(r, Math.max(1000, +new Date(next) - Date.now())));
   }
@@ -46,7 +48,7 @@ async function main() {
     const why = await q<{ type: string; error: string; n: number }>(`select type, coalesce(error, 'no reason recorded') error, count(*)::int n from tasks
       where finished_at >= $1 and type = any($2) and status in ('failed','blocked') group by 1, 2 order by 3 desc limit 5`, [began, types]);
     for (const w of why) console.log(`::error::${w.type} (${w.n}): ${w.error.replace(/postgres(ql)?:\/\/\S+/g, 'the database').slice(0, 300)}`);
-    console.log(`::error::${bad} steps could not finish. They also wait under Needs you on Overview in the app.`); process.exitCode = 1;
+    console.log(`::error::${bad} steps could not finish. Details are on the Errors page in the app.`); process.exitCode = 1;
   }
 }
 

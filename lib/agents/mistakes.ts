@@ -1,4 +1,4 @@
-/** Everything that went wrong, in one place: rejected drafts, wrong contacts, bounces, bad replies, escalations. */
+/** Wrong calls the agents made: rejected drafts, wrong contacts, bounces, bad replies, escalations. Technical errors are in lib/errors.ts. */
 import { j, q } from '../db';
 
 export type MistakeKind = 'rejected_draft' | 'wrong_contact' | 'bounce' | 'bad_reply' | 'escalation' | 'guardrail' | 'qualification_override' | 'failed_step';

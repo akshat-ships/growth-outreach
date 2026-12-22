@@ -12,11 +12,13 @@ import { calendarBusy, calendarCreate, calendarMove, gmailThread, googleAccount 
 import { HttpError } from '../connectors/http';
 import { demoBusy } from '../demo/data';
 import { stripQuoted } from '../rules/email';
-import { addBusinessDays, CALL_MINUTES, checkSlot, findSlots, fmtSlot, PROBLEM, type Range } from '../rules/slots';
+import { bookingUrl, canLink } from '../booking';
+import { addBusinessDays, CALL_MINUTES, checkSlot, findSlots, fmtSlot, openSlots, PROBLEM, type Range } from '../rules/slots';
 import { company, enqueue, log, message, resolveReviews, review, selectedContact, setStatus, thread } from './memory';
 import { agentSend, escalate, stopContact } from './outreach';
 import { markReply } from './learning';
 import { mistake } from './mistakes';
+import { recordError, serviceWorked } from '../errors';
 
 /* ---------- The state object: fixed fields, read before and written after every tool ---------- */
 export type State = {
@@ -54,11 +56,16 @@ export const RETRY: Record<string, { transient: string; permanent: string }> = {
   send_email: { transient: 'Never retried: it might have gone out. You check Gmail', permanent: 'Hand to you at once' },
   update_crm: { transient: 'Retried in the background', permanent: 'Hand to you; nothing else waits on it' },
 };
-async function withRetry<T>(tool: string, fn: () => Promise<T>): Promise<T> {
+/** Failures already in the error log, so the code that handles them doesn't log them twice. */
+const LOGGED = new WeakSet<object>();
+async function withRetry<T>(tool: string, companyId: number, fn: () => Promise<T>): Promise<T> {
   for (let i = 1; ; i++) {
-    try { return await fn(); } catch (e) {
+    try { const r = await fn(); if (!isDemo()) await serviceWorked('Google Calendar'); return r; } catch (e) {
       const transient = !(e instanceof Permanent || e instanceof NotConnected) && !(e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429);
-      if (!transient || i >= 3) throw e;
+      if (!transient || i >= 3) {
+        if (!(e instanceof Permanent)) { await recordError(e, { step: 'reply.process', doing: tool.replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase()), outcome: 'handed', companyId }); LOGGED.add(e as object); }
+        throw e;
+      }
       await new Promise((r) => setTimeout(r, 500 * 2 ** i));
     }
   }
@@ -175,7 +182,7 @@ export async function handleReply(messageId: number): Promise<string> {
     if (settled.done) return finish(settled.summary, settled.human);
   }
   const obs: Obs[] = [];
-  let sent = false, lastTimes: Date[] = [], lastCheck: { start: string; free: boolean } | null = null, bookedNow: { when: string; meet: string | null } | null = null, invalid = 0, ended: string | null = null;
+  let sent = false, lastTimes: Date[] = [], lastCheck: { start: string; free: boolean } | null = null, bookedNow: Booked | null = null, invalid = 0, ended: string | null = null;
   const evidence = (await q(`select claim, quote from evidence where company_id=$1 order by strength desc limit 5`, [id])).map((e) => `${e.claim} ("${e.quote}")`);
 
   for (let step = 0; step < MAX_STEPS && !ended; step++) {
@@ -193,7 +200,7 @@ export async function handleReply(messageId: number): Promise<string> {
           const start = call.start ? new Date(call.start) : null;
           if (!start || isNaN(+start)) { no('give an exact start time'); break; }
           if (+start > Date.now() + 30 * 864e5) { obs.push({ tool: 'check_calendar', result: 'busy: more than 30 days out, not bookable yet', data: { start: start.toISOString(), free: false, why: 'That date is too far out for us to book yet.' } }); lastCheck = { start: start.toISOString(), free: false }; break; }
-          const cal = await withRetry('check_calendar', () => calendar(id));
+          const cal = await withRetry('check_calendar', id, () => calendar(id));
           const problem = checkSlot(start, cal);
           lastCheck = { start: start.toISOString(), free: !problem };
           await setState(id, { calendar_checked: true });
@@ -201,7 +208,7 @@ export async function handleReply(messageId: number): Promise<string> {
           break;
         }
         case 'find_open_times': {
-          const cal = await withRetry('find_open_times', () => calendar(id));
+          const cal = await withRetry('find_open_times', id, () => calendar(id));
           const used = new Set([...st.times_proposed, ...st.times_rejected].map((x) => +new Date(x)));
           const near = call.start && !isNaN(+new Date(call.start)) ? new Date(call.start) : undefined;
           lastTimes = findSlots({ ...cal, count: cal.count + used.size, near }).filter((x) => !used.has(+x)).slice(0, cal.count);
@@ -224,13 +231,13 @@ export async function handleReply(messageId: number): Promise<string> {
           let body = (call.body ?? '').trim();
           if (kind === 'slots') {
             if (!lastTimes.length) { no('call find_open_times first'); break; }
-            body = `${body ? body + '\n\n' : ''}Here are some times for a 30-minute call:\n\n${lastTimes.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work, or is another time better?`;
+            body = slotsText(body, lastTimes);
             await setState(id, { times_proposed: lastTimes.map((x) => x.toISOString()) });
           } else if (kind === 'confirm') {
             if (!bookedNow) { no('book_meeting first'); break; }
-            body = `You're booked for ${bookedNow.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way${bookedNow.meet && !isDemo() ? ` (${bookedNow.meet})` : ''}. Talk then.`.replace(/ \(https?:[^)]+\)/, '');
+            body = confirmText(bookedNow);
           } else if (!body) { no('write the body'); break; }
-          const sentId = await agentSend(id, kind, body, { tool: 'send_email', turn: m.id });
+          const sentId = await agentSend(id, kind, body, { tool: 'send_email', turn: m.id, ...(kind === 'slots' ? { slots: isos(lastTimes) } : kind === 'confirm' ? { meeting: bookedNow } : {}) });
           sent = true;
           await setState(id, { agent_emails: st.agent_emails + 1, last_action: kind });
           obs.push({ tool: 'send_email', result: sentId ? 'sent' : 'held by a guardrail' });
@@ -251,14 +258,14 @@ export async function handleReply(messageId: number): Promise<string> {
       }
     } catch (e: any) {
       obs.push({ tool: call.tool, result: `failed: ${e.message}`, data: { ok: false } });
-      await mistake(id, 'failed_step', `${call.tool} failed for ${c.name}`, e.message);
+      if (!LOGGED.has(e) && !(e instanceof Permanent)) await recordError(e, { step: 'reply.process', doing: 'Answering a reply', outcome: 'handed', companyId: id });
       await escalate(id, 'failed', `${call.tool.replace('_', ' ')} failed for ${c.name}`, `${e.message}. ${RETRY[call.tool]?.permanent ?? ''}`);
       return finish(`Stopped: ${call.tool} failed, handed to you.`, true);
     }
     if (invalid >= 3) break;
   }
   // Safety net: a booked call is always confirmed, and a turn never ends without either a reply or a person.
-  if (bookedNow && !sent) { await agentSend(id, 'confirm', `You're booked for ${bookedNow.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`, { safety: true }); sent = true; }
+  if (bookedNow && !sent) { await agentSend(id, 'confirm', confirmText(bookedNow), { safety: true, meeting: bookedNow }); sent = true; }
   if (!sent && !ended?.startsWith('Handed') && !ended?.startsWith('Closed')) {
     await escalate(id, 'ambiguous', `The agent did not answer ${c.name}`, `${read.summary} It ended its turn without replying, so this is yours.`, requested ? { time: requested } : undefined);
     return finish('Handed to you: the agent could not settle on a reply.', true);
@@ -267,7 +274,12 @@ export async function handleReply(messageId: number): Promise<string> {
   return finish(ended?.startsWith('Handed') ? 'Handed to you.' : bookedNow ? `Booked for ${bookedNow.when}.` : 'Replied.', !!ended?.startsWith('Handed'));
 }
 
-const confirmText = (b: { when: string; meet: string | null }) =>
+export type Booked = { when: string; start: string; meet: string | null; same: boolean };
+const isos = (d: Date[]) => d.map((x) => x.toISOString());
+/** The words around offered times. The email shows each time as a button, so the words fit both pressing one and replying. */
+const slotsText = (lead: string, times: Date[], close = "Pick whichever suits you. If none do, reply with a time that's better.") =>
+  `${lead ? lead + '\n\n' : ''}Here are some times for a 30-minute call:\n\n${times.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\n${close}`;
+const confirmText = (b: Booked) =>
   `You're booked for ${b.when}, for 30 minutes. The Google Calendar invite with the Meet link is on its way. Talk then.`;
 
 /**
@@ -278,7 +290,7 @@ export async function settleTime(id: number, start: Date, st: State, turn: numbe
   const actions: string[] = [], c = await company(id);
   if (isNaN(+start)) return { done: false, summary: '', human: false, actions };
   try {
-    const cal = await withRetry('check_calendar', () => calendar(id));
+    const cal = await withRetry('check_calendar', id, () => calendar(id));
     actions.push('check_calendar');
     await setState(id, { calendar_checked: true });
     const tooFar = +start > Date.now() + 30 * 864e5, problem = tooFar ? null : checkSlot(start, cal);
@@ -286,7 +298,7 @@ export async function settleTime(id: number, start: Date, st: State, turn: numbe
       const b = await book(id, start);
       actions.push('book_meeting', 'send_email', 'update_crm');
       await setState(id, { meeting_status: 'confirmed', times_proposed: [] });
-      await agentSend(id, 'confirm', confirmText(b), { tool: 'code', turn });
+      await agentSend(id, 'confirm', confirmText(b), { tool: 'code', turn, meeting: b });
       await setState(id, { agent_emails: st.agent_emails + 1, last_action: 'confirm', crm_logged: true });
       await enqueue('crm.sync', { companyId: id }, { companyId: id });
       return { done: true, summary: `Booked for ${b.when}.`, human: false, actions };
@@ -297,20 +309,22 @@ export async function settleTime(id: number, start: Date, st: State, turn: numbe
     const why = tooFar ? 'is further out than I can book right now' : `doesn't work on my side (${PROBLEM[problem!]})`;
     actions.push('find_open_times', 'send_email');
     await setState(id, { times_proposed: times.map((x) => x.toISOString()), times_rejected: [...st.times_rejected, start.toISOString()] });
-    await agentSend(id, 'slots', `${fmtSlot(start).split(' (')[0]} ${why}.\n\nHere are the nearest open times for a 30-minute call:\n\n${times.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work?`, { tool: 'code', turn });
+    await agentSend(id, 'slots', slotsText(`${fmtSlot(start).split(' (')[0]} ${why}.`, times), { tool: 'code', turn, slots: isos(times) });
     await setState(id, { agent_emails: st.agent_emails + 1, last_action: 'slots' });
     return { done: true, summary: 'That time was taken. Offered the nearest open times.', human: false, actions };
   } catch (e: any) {
-    await mistake(id, 'failed_step', `Booking failed for ${c.name}`, e.message);
+    if (!LOGGED.has(e) && !(e instanceof Permanent)) await recordError(e, { step: 'reply.process', doing: 'Booking a call', outcome: 'handed', companyId: id });
     await escalate(id, 'failed', `Booking failed for ${c.name}`, `${e.message}. ${RETRY.book_meeting?.permanent ?? ''}`, { time: start.toISOString() });
     return { done: true, summary: 'Stopped: booking failed, handed to you.', human: true, actions };
   }
 }
 
 /** Book, or move, the call. Rules are checked again here, then by the database itself. */
-export async function book(companyId: number, start: Date): Promise<{ when: string; meet: string | null }> {
+export async function book(companyId: number, start: Date): Promise<Booked> {
   const c = await company(companyId), p = await selectedContact(companyId), s = await settings();
   if (!p?.email) throw new Permanent('The contact has no email address');
+  const now = await one<any>(`select * from meetings where company_id=$1 and status='booked'`, [companyId]);
+  if (now && +new Date(now.start_at) === +start) return { when: fmtSlot(start), start: start.toISOString(), meet: now.meet_link, same: true }; // pressed twice
   const problem = checkSlot(start, await calendar(companyId));
   if (problem) throw new Permanent(`${fmtSlot(start)} can no longer be booked: ${PROBLEM[problem]}`);
   const end = new Date(+start + CALL_MINUTES * 60000), block = new Date(+end + Math.max(1, s.gapMinutes) * 60000);
@@ -326,16 +340,49 @@ export async function book(companyId: number, start: Date): Promise<{ when: stri
     throw e;
   }
   const eid = m.event_id ?? 'gops' + createHash('sha256').update(`${c.domain}|${m.id}`).digest('hex').slice(0, 28);
-  const ev = isDemo() ? { id: eid, link: null, meet: null }
-    : await withRetry('book_meeting', () => (existing?.event_id ? calendarMove(existing.event_id, start, end) : calendarCreate({ id: eid, start, end, attendee: s.testInbox || p.email!,
-      title: `${c.name} and Sprinto: introductory call`, description: `A 30-minute introduction between ${p.name} (${p.title}, ${c.name}) and ${s.senderName} (${s.senderTitle}).` })));
+  let ev: { id: string; link: string | null; meet: string | null };
+  try { ev = isDemo() ? { id: eid, link: null, meet: null }
+    : await withRetry('book_meeting', companyId, () => (existing?.event_id ? calendarMove(existing.event_id, start, end) : calendarCreate({ id: eid, start, end, attendee: s.testInbox || p.email!,
+      title: `${c.name} and Sprinto: introductory call`, description: `A 30-minute introduction between ${p.name} (${p.title}, ${c.name}) and ${s.senderName} (${s.senderTitle}).${canLink() ? `\n\nNeed another time? ${bookingUrl(c.id, p.id)}` : ''}` })));
+  } catch (e) {
+    // Our record must never say something Google doesn't: put a moved call back, and drop a new one Google refused.
+    if (existing?.status === 'booked') await q(`update meetings set start_at=$2, end_at=$3, block_until=$4 where id=$1`, [m.id, existing.start_at, existing.end_at, existing.block_until]);
+    else if (e instanceof NotConnected || (e instanceof HttpError && e.status < 500)) await q(`update meetings set status='cancelled' where id=$1`, [m.id]);
+    throw e;
+  }
   await tx(async () => {
     await q(`update meetings set status='booked', event_id=$2, event_link=$3, meet_link=$4, simulated=$5 where id=$1`, [m.id, ev.id, ev.link, ev.meet, isDemo()]);
     if (!['meeting_scheduling', 'meeting_booked'].includes(c.status)) await setStatus(c.id, 'meeting_scheduling', 'Time agreed', 'Scheduling');
     await setStatus(c.id, 'meeting_booked', `${existing ? 'Moved to' : isDemo() ? 'Simulated booking for' : 'Booked and invited for'} ${fmtSlot(start)}`, 'Scheduling');
     await resolveReviews(c.id, ['ambiguous', 'stalled'], 'Booked');
   });
-  return { when: fmtSlot(start), meet: ev.meet };
+  return { when: fmtSlot(start), start: start.toISOString(), meet: ev.meet, same: false };
+}
+
+/* ---------- The booking page: the prospect picks a time themselves ---------- */
+export async function openTimes(companyId: number): Promise<Date[]> {
+  return openSlots(await withRetry('find_open_times', companyId, () => calendar(companyId)));
+}
+export const MAX_WEB_CHANGES = 5;
+/** Someone pressed a time on the booking page. Same rules, same calendar check and same records as a time agreed by email. */
+export async function pickTime(companyId: number, start: Date): Promise<Booked> {
+  const c = await company(companyId), st = await getState(companyId);
+  if (c.suppressed) throw new Permanent('This link no longer works');
+  if (isNaN(+start) || +start > Date.now() + 30 * 864e5) throw new Permanent('That time is not open for booking');
+  const changes = (await one<{ n: number }>(`select count(*)::int n from activity where company_id=$1 and agent='Booking page'`, [companyId]))!.n;
+  if (changes > MAX_WEB_CHANGES) throw new Permanent('This call has been moved several times. Please reply to the email instead');
+  const had = await one(`select 1 from meetings where company_id=$1 and status='booked'`, [companyId]);
+  const b = await book(companyId, start);
+  if (b.same) return b;
+  await log('Booking page', `They ${had ? 'moved the call to' : 'picked'} ${b.when} on the booking page`, { companyId });
+  await setState(companyId, { reply_status: 'interested', calendar_checked: true, meeting_status: 'confirmed', times_proposed: [], last_action: 'confirm', crm_logged: true });
+  if (!had) await markReply(companyId, 'positive');
+  await resolveReviews(companyId, null, 'They booked a time');
+  await q(`update messages set status='discarded' where company_id=$1 and status='draft'`, [companyId]); // written before they booked
+  await agentSend(companyId, 'confirm', confirmText(b), { tool: 'booking_page', meeting: b, attempt: `web${changes}` });
+  await setState(companyId, { agent_emails: st.agent_emails + 1 });
+  await enqueue('crm.sync', { companyId: c.id }, { companyId: c.id });
+  return b;
 }
 
 /** When a person reads a reply as interested, the agent picks it up from there and offers times. */
@@ -347,6 +394,6 @@ export async function offerTimes(companyId: number, lead = 'Thanks for getting b
   const c = await company(companyId);
   if (!['interested', 'meeting_scheduling', 'meeting_booked'].includes(c.status)) await setStatus(companyId, 'interested', 'You read the reply as interested', 'You', 'person');
   await setState(companyId, { reply_status: 'interested', calendar_checked: true, times_proposed: times.map((x) => x.toISOString()), escalated: null });
-  await agentSend(companyId, 'slots', `${lead}\n\nHere are some times for a 30-minute call:\n\n${times.map((x) => `- ${fmtSlot(x)}`).join('\n')}\n\nDoes one of these work, or is another time better?`, { by: 'person' });
+  await agentSend(companyId, 'slots', slotsText(lead, times), { by: 'person', slots: isos(times) });
   return `${times.length} times offered`;
 }

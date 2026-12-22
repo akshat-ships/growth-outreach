@@ -47,3 +47,7 @@ export class NotConnected extends Error {
 export class Permanent extends Error {
   constructor(m: string) { super(m); this.name = 'Permanent'; }
 }
+/** An account has no credit or quota left. The work waits and carries on once there is some. */
+export class OutOfQuota extends Error {
+  constructor(public service: string, m: string) { super(m); this.name = 'OutOfQuota'; }
+}
