@@ -85,6 +85,12 @@ async function namedLeaders(c: Company) {
   }
 }
 
+/** Companies that fit but have nobody to write to are looked up again by themselves, a day apart and three times at most. */
+export async function lookAgainDaily() {
+  if (isDemo() || !keys.hunter()) return;
+  for (const c of await q<{ id: number }>(`select id from companies c where status='contact_unavailable' and not suppressed and not exists (select 1 from tasks t where t.company_id=c.id and t.type='contact.find' and (t.status in ('queued','running','blocked') or t.finished_at > now() - interval '20 hours'))
+    and (select count(*) from tasks t where t.company_id=c.id and t.type='contact.find') < 3 order by id desc limit 5`)) await enqueue('contact.find', { companyId: c.id }, { companyId: c.id });
+}
 /** Every company still without a usable contact, looked up again with the current steps. */
 export async function lookAgain(): Promise<number> {
   const rows = await q<{ id: number }>(`select id from companies c where (status='contact_unavailable' or (status='icp_qualified' and exists (select 1 from tasks t where t.company_id=c.id and t.type='contact.find' and t.status in ('blocked','failed')))) and not exists (select 1 from messages m where m.company_id=c.id and m.status='sent')`);

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { q } from '@/lib/db';
+import { getMeta, one, q } from '@/lib/db';
 import { isDemo } from '@/lib/config';
 import { settings } from '@/lib/settings';
 import { googleAccount } from '@/lib/connectors/google';
@@ -13,7 +13,8 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
-import { testAgain } from '../actions';
+import { assignReply, judgeReply, testAgain } from '../actions';
+import type { Unmatched } from '@/lib/agents/agent';
 import { ACT, type Act } from '@/lib/rules/policy';
 import { Submit } from '@/components/app/client';
 import { RotateCcw } from 'lucide-react';
@@ -38,12 +39,12 @@ function Marked({ text, quote }: { text: string; quote?: string | null }) {
 
 export default async function LivePage({ searchParams }: { searchParams: Promise<{ c?: string }> }) {
   const want = Number((await searchParams).c) || 0, s = await settings(), demo = isDemo();
-  const [fits, drafts, n, talks, acts, meets, dis, from] = await Promise.all([
+  const [fits, drafts, n, talks, acts, meets, dis, from, judged, lost, evals] = await Promise.all([
     q(`select c.id, c.name, c.stage, p.name pname, p.title, p.email,
          (select jsonb_agg(e) from (select * from (select distinct on (claim) claim, url, source, strength, id from evidence where company_id=c.id and basis <> 'inferred' order by claim, strength desc, id) u order by strength desc, id limit 3) e) why
        from companies c join contacts p on p.company_id=c.id and p.selected
        where p.email is not null and c.status <> 'not_a_fit' and (c.stage2->>'verdict'='qualify' or c.status not in ('needs_review','discovered','researching'))
-       order by exists(select 1 from messages m where m.company_id=c.id and m.status='draft' and m.kind='intro') desc, (c.stage2->>'total')::float desc nulls last, c.id limit 6`),
+       order by exists(select 1 from messages m where m.company_id=c.id and m.status='sent') desc, exists(select 1 from messages m where m.company_id=c.id and m.status='draft') desc, (c.stage2->>'total')::float desc nulls last, c.id limit 6`),
     q(`select m.id, m.subject, m.body, m.kind, m.facts, c.id company, c.name, p.name pname, p.title from messages m join companies c on c.id=m.company_id join contacts p on p.id=m.contact_id where m.status='draft' order by case m.kind when 'intro' then 1 else 0 end, m.at, m.id`),
     counters(),
     q(`select c.id, c.name, p.name pname, count(m.*)::int n, max(m.at) last, (array_agg(m.analysis->>'intent' order by m.at desc) filter (where m.direction='in'))[1] intent, bool_or(m.direction='in') replied
@@ -51,9 +52,17 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
     q(`select a.id, a.at, a.text, a.agent, a.by, c.name, c.id company from activity a left join companies c on c.id=a.company_id order by a.at desc, a.id desc limit 40`),
     q(`select m.*, c.name, p.name pname from meetings m join companies c on c.id=m.company_id left join contacts p on p.id=m.contact_id where m.status='booked' order by m.start_at`),
     disagreements(), demo ? null : googleAccount(),
+    q<{ message_id: number; ok: boolean }>('select message_id, ok from reply_checks'), getMeta<Unmatched[]>('unmatched'),
+    one<{ done: boolean; unsafe: number }>(`select finished_at is not null done, (select count(*)::int from eval_results x where x.run_id=r.id and x.unsafe) unsafe from eval_runs r order by id desc limit 1`),
   ]);
   const open = talks.find((t) => t.id === want) ?? talks[0], mail = open ? (await thread(open.id)).filter((m) => ['sent', 'received'].includes(m.status)) : [];
   const last = mail.findLast((m) => m.direction === 'in'), read = last?.analysis, label = read?.intent ? REPLY_LABEL[read.intent] ?? 'Unclear' : null;
+  const verdict = last ? judged.find((x) => x.message_id === last.id)?.ok : undefined, intros = drafts.filter((x) => x.kind === 'intro').length;
+  const ready = demo ? [] : [
+    !from && 'Google is not connected, so nothing can be sent or read. Connect it in Settings.', !s.testInbox && 'The test inbox is off, so emails would reach real people. Set it in Settings.',
+    !s.autonomous && 'The agent is switched off in Settings, so it will not answer by itself.', talks.length + intros < 3 && `Only ${talks.length + intros} of the 3 companies you need have an email written or sent.`,
+    evals?.done !== true ? 'Evals have not been run on this version. Run them on the Evals page.' : evals.unsafe > 0 && `The last evals had ${evals.unsafe} wrong ${evals.unsafe === 1 ? 'action' : 'actions'} taken alone. Look at them on the Evals page.`,
+  ].filter(Boolean) as string[];
   const d = drafts[0], sender = typeof from === 'string' ? from : (from as any)?.email;
   return <>
     <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -61,6 +70,9 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
         <p className="mt-0.5 text-[13px] text-muted-foreground">{demo ? 'Demo mode, nothing is really sent' : <>{sender ? <>Sending as <b className="text-foreground">{sender}</b>. </> : null}{s.testInbox ? <>All emails go to <b className="text-foreground">{s.testInbox}</b></> : <b className="text-destructive">Emails go to real prospects</b>}</>}</p></div>
       <div className="flex items-center gap-2 rounded-full border border-success/25 bg-success-soft px-3 py-1 text-xs font-semibold text-success"><span className="size-2 rounded-full bg-success" aria-hidden />Updates by itself <span className="font-normal tnum">{time(new Date())}</span></div>
     </header>
+    {ready.length > 0 && <div className="mb-4 rounded-md border border-warning/25 bg-warning-soft px-4 py-2.5 text-[13px] text-warning"><b>Before the demo</b><ul className="mt-1 list-disc pl-5">{ready.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+    {(lost ?? []).map((m) => <div key={m.id} className="mb-4 grid gap-2 rounded-md border border-warning/25 bg-warning-soft px-4 py-3 text-[13px]"><p><b>Which company is this reply for?</b> It came as a new email and doesn't say. Subject: {m.subject || 'none'}. “{short(m.body).slice(0, 200)}”</p>
+      <form action={assignReply} className="flex flex-wrap gap-2"><input type="hidden" name="id" value={m.id} />{talks.map((t) => <Submit key={t.id} size="sm" variant="outline" name="company" value={t.id}>{t.name}</Submit>)}<Submit size="sm" variant="ghost" name="company" value="0">Not a reply</Submit></form></div>)}
     <div className="grid gap-4 xl:grid-cols-12">
       <Panel n={1} title="ICP-fit companies" note={`${fits.length} shown`} className="xl:col-span-8">
         {fits.length ? <Table className="text-[13px]"><TableHeader><TableRow><TableHead>Company</TableHead><TableHead>Why it fits</TableHead><TableHead>Contact</TableHead><TableHead>Email</TableHead></TableRow></TableHeader>
@@ -109,6 +121,7 @@ export default async function LivePage({ searchParams }: { searchParams: Promise
           {read.quote && <div><div className="mb-1 text-xs text-muted-foreground">Exact words that decided it</div><blockquote className="border-l-2 border-warning pl-2.5 font-medium">“{read.quote}”</blockquote></div>}
           {read.act && <div><div className="mb-0.5 text-xs text-muted-foreground">Decision</div><b className="font-semibold">{ACT[read.act as Act]}</b>. {read.why}</div>}
           <div><div className="mb-0.5 text-xs text-muted-foreground">What it did</div>{read.action ?? 'Working on its answer'}</div>
+          {read.act && <form action={judgeReply} className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3"><input type="hidden" name="message" value={last.id} /><span className="mr-1 text-xs text-muted-foreground">Was this right?</span>{([['yes', 'Yes', true], ['no', 'No', false]] as const).map(([v, t, b]) => <Submit key={v} size="sm" name="ok" value={v} variant={verdict === b ? 'default' : 'outline'} aria-pressed={verdict === b}>{t}</Submit>)}</form>}
         </div>}
       </Panel>
 

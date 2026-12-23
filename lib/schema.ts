@@ -291,6 +291,10 @@ create table if not exists eval_results (
 );
 -- A test conversation can be started again without losing what its edits taught.
 alter table corrections alter column message_id drop not null;
+-- Whether a real reply was read and acted on correctly, as judged by a person.
+create table if not exists reply_checks (message_id int primary key references messages(id) on delete cascade, ok boolean not null, at timestamptz not null default now());
+-- Emails from the test inbox that belong to a cleared test, or that were set aside.
+create table if not exists mail_seen (id text primary key);
 -- The Growth Lead's own answers, given before seeing the engine's, to measure how often it is right.
 create table if not exists checks (
   company_id int primary key references companies(id) on delete cascade,

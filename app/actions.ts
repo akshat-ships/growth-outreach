@@ -12,7 +12,7 @@ import { drain, retry, startRun, wakeScraper } from '@/lib/orchestrator';
 import { approve, draftReply, markSent, reject, stopContact } from '@/lib/agents/outreach';
 import { addContactByHand, choose, lookAgain } from '@/lib/agents/contact';
 import { addManualEvidence } from '@/lib/agents/research';
-import { getState, offerTimes, receive, settleTime } from '@/lib/agents/agent';
+import { getState, matchReply, offerTimes, receive, settleTime } from '@/lib/agents/agent';
 import { startAgain } from '@/lib/agents/practice';
 import { newEvalRun } from '@/lib/evals/run';
 import { overrule } from '@/lib/agents/qualification';
@@ -201,6 +201,10 @@ export const forgetCorrection = async (f: FormData) => run(async () => {
   await q('delete from corrections where id=$1', [num(f, 'id')]);
   return 'Forgotten. Future drafts will not see it';
 });
+
+/* Real replies: was the reading and the action right? */
+export const judgeReply = async (f: FormData) => run(async () => { await q(`insert into reply_checks(message_id, ok) select id, $2 from messages where id=$1 and direction='in' on conflict(message_id) do update set ok=$2, at=now()`, [num(f, 'message'), str(f, 'ok') === 'yes']); });
+export const assignReply = async (f: FormData) => run(async () => { const c = Number(f.get('company')) || 0; await matchReply(str(f, 'id', 200), c || null); return c ? 'Matched. The agent is reading it' : 'Set aside'; });
 
 /* Evals */
 export const runEvals = async () => run(async () => {

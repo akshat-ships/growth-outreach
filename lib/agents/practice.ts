@@ -18,6 +18,7 @@ export async function startAgain(companyId: number): Promise<string> {
     await q('update corrections set message_id=null where company_id=$1', [companyId]); // what your edits taught stays
     await resolveReviews(companyId, null, 'Started again');
     await q('update reviews set message_id=null where company_id=$1', [companyId]);
+    await q('insert into mail_seen(id) select provider_id from messages where company_id=$1 and provider_id is not null on conflict do nothing', [companyId]); // so old answers aren't picked up as new
     await q('delete from messages where company_id=$1', [companyId]);
     await q('delete from meetings where company_id=$1', [companyId]);
     await q('delete from agent_state where company_id=$1', [companyId]);

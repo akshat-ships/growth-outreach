@@ -65,6 +65,27 @@ export async function gmailSend(m: { fromName: string; to: string; subject: stri
   return { id: r.id as string, threadId: r.threadId as string };
 }
 
+const header = (m: any) => (n: string) => m.payload?.headers?.find((x: any) => x.name.toLowerCase() === n)?.value as string | undefined;
+const read = (m: any): Incoming => { const hd = header(m); return { id: m.id, from: hd('from') ?? '', subject: hd('subject') ?? '', body: textOf(m.payload) || m.snippet || '', at: new Date(Number(m.internalDate)), rfcId: hd('message-id') ?? null,
+  auto: !!hd('x-autoreply') || !!hd('x-autorespond') || /auto-(replied|generated)/i.test(hd('auto-submitted') ?? '') }; };
+const isInvite = (p: any): boolean => p?.mimeType === 'text/calendar' || (p?.parts ?? []).some(isInvite);
+export type Stray = Incoming & { threadId: string; refs: string[] };
+/**
+ * Emails from the test inbox that may have started a thread of their own, as bots often do. Only that one address is searched,
+ * spam included. Answers to calendar invitations are left out: they aren't replies.
+ */
+export async function gmailFrom(address: string, skip: (ids: string[]) => Promise<Set<string>>): Promise<Stray[]> {
+  const a = await auth('replies cannot be read'), base = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+  const l = await api(`${base}?${new URLSearchParams({ q: `from:${address} newer_than:3d`, maxResults: '40', includeSpamTrash: 'true' })}`, { label: 'Gmail', headers: a.headers });
+  const ids: string[] = (l.messages ?? []).map((m: any) => m.id), known = ids.length ? await skip(ids) : new Set<string>(), out: Stray[] = [];
+  for (const id of ids.filter((x) => !known.has(x)).slice(0, 15)) {
+    const m = await api(`${base}/${id}?format=full`, { label: 'Gmail', headers: a.headers }), hd = header(m);
+    if ((m.labelIds ?? []).some((x: string) => ['SENT', 'DRAFT', 'TRASH'].includes(x)) || isInvite(m.payload)) continue;
+    out.push({ ...read(m), threadId: m.threadId, refs: `${hd('in-reply-to') ?? ''} ${hd('references') ?? ''}`.match(/<[^>]+>/g) ?? [] });
+  }
+  return out.reverse(); // oldest first
+}
+
 export type Incoming = { id: string; from: string; subject: string; body: string; at: Date; auto: boolean; rfcId: string | null };
 /** Everything other people wrote in one thread. Only threads this app started are ever read. */
 export async function gmailThread(threadId: string): Promise<{ incoming: Incoming[]; mine: Incoming[]; lastRfcId: string | null }> {
@@ -72,11 +93,9 @@ export async function gmailThread(threadId: string): Promise<{ incoming: Incomin
   const t = await api(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}?format=full`, { label: 'Gmail', headers: a.headers });
   const incoming: Incoming[] = [], mine: Incoming[] = []; let lastRfcId: string | null = null;
   for (const m of t.messages ?? []) {
-    const hd = (n: string) => m.payload?.headers?.find((x: any) => x.name.toLowerCase() === n)?.value as string | undefined;
-    lastRfcId = hd('message-id') ?? lastRfcId;
-    if ((m.labelIds ?? []).includes('DRAFT')) continue;
-    ((m.labelIds ?? []).includes('SENT') ? mine : incoming).push({ id: m.id, from: hd('from') ?? '', subject: hd('subject') ?? '', body: textOf(m.payload) || m.snippet || '', at: new Date(Number(m.internalDate)), rfcId: hd('message-id') ?? null,
-      auto: !!hd('x-autoreply') || !!hd('x-autorespond') || /auto-(replied|generated)/i.test(hd('auto-submitted') ?? '') });
+    lastRfcId = header(m)('message-id') ?? lastRfcId;
+    if ((m.labelIds ?? []).includes('DRAFT') || isInvite(m.payload)) continue;
+    ((m.labelIds ?? []).includes('SENT') ? mine : incoming).push(read(m));
   }
   return { incoming, mine, lastRfcId };
 }

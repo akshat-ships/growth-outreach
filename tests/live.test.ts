@@ -57,7 +57,7 @@ function ai(body: any): any {
   }
   throw new Error('Unexpected prompt: ' + sys.slice(0, 80) + all.length);
 }
-let hunterOut = false;
+let hunterOut = false, loose: any[] = [];
 beforeAll(async () => {
   vi.stubGlobal('fetch', async (input: any, init: any = {}) => {
     const url = String(input), method = init.method ?? 'GET'; let body: any = init.body;
@@ -86,6 +86,9 @@ beforeAll(async () => {
     if (url.includes('oauth2.googleapis.com')) return J({ access_token: 'a', refresh_token: 'refresh-secret', expires_in: 3600, scope: 'gmail.send https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy' });
     if (url.includes('userinfo')) return J({ email: 'lead@sprinto.test' });
     if (url.includes('messages/send')) { if (gmail === 'timeout') throw new DOMException('timed out', 'TimeoutError'); return J({ id: `g${calls.length}`, threadId: 'th1' }); }
+    if (url.includes('messages?')) return J({ messages: loose.map((m) => ({ id: m.id })) });
+    if (/messages\/l\d/.test(url)) return J(loose.find((m) => url.includes(m.id)));
+    if (/threads\/loose/.test(url)) return J({ messages: loose.filter((m) => url.includes(m.threadId)) });
     if (url.includes('/threads/')) return J({ messages: inbox });
     if (url.includes('freeBusy')) return J({ calendars: { primary: { busy: [] } } });
     if (url.includes('/events')) {
@@ -167,4 +170,21 @@ it('finds the founder in the funding story when Hunter lists nobody, and waits w
   expect((await one('select status from companies where id=$1', [id])).status).toBe('icp_qualified');
   hunterOut = false; expect(await findContact(id, null)).toBe('Asha Rao, Co-founder and CEO');
   expect((await q('select name, email, source, selected from contacts where company_id=$1', [id]))).toEqual([{ name: 'Asha Rao', email: 'asha@beta.io', source: 'Funding news', selected: true }]);
+});
+it("matches a bot's answers that come as new, automatic emails, and never guesses between companies", async () => {
+  gmail = 'ok'; inbox = []; const { saveSettings } = await import('@/lib/settings'), { matchReply } = await import('@/lib/agents/agent'); await saveSettings({ testInbox: 'sir@test.in' });
+  const put = async (name: string) => { const id = (await one(`insert into companies(name,domain,website,status) values($1,$2,'https://x','contacted') returning id`, [name, `${name.toLowerCase()}.test`])).id;
+    await q(`insert into contacts(company_id,name,title,email,selected,source) values($1,'A B','CTO','a@b.test',true,'Hunter')`, [id]);
+    await q(`insert into messages(company_id,direction,kind,subject,body,status,approved_hash,approved_by,sent_to,provider_id,thread_id,rfc_id,at) values($1,'out','intro',$2,'Hi','sent','h','person','sir@test.in',$3,$4,$5,now() - interval '5 minutes')`, [id, `${name} - audits`, `o-${name}`, `t-${name}`, `<${name}@us>`]); return id; };
+  const kite = await put('Kite'), dune = await put('Dune');
+  const mail = (id: string, subject: string, body: string, more: any[] = [], extra: any = {}) => ({ id, threadId: `loose-${id}`, internalDate: String(Date.now()), labelIds: ['INBOX'], payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Sir <sir@test.in>' }, { name: 'Subject', value: subject }, { name: 'Auto-Submitted', value: 'auto-replied' }, ...more], body: { data: Buffer.from(body).toString('base64url') } }, ...extra });
+  loose = [mail('l3', 'Hello', 'Not sure which one this is'), mail('l2', 'Your email', 'Sounds good', [{ name: 'In-Reply-To', value: '<Dune@us>' }]), mail('l1', 'Re: Kite - audits', 'No thanks')];
+  loose.push({ ...mail('l4', 'Accepted: Kite call', 'x'), payload: { mimeType: 'multipart/mixed', headers: [], parts: [{ mimeType: 'text/calendar', body: {} }] } });
+  await pollReplies(); await pollReplies();
+  const got = await q(`select company_id, provider_id, facts from messages where direction='in' and provider_id like 'l%' order by provider_id`);
+  expect(got).toEqual([{ company_id: kite, provider_id: 'l1', facts: { auto: false } }, { company_id: dune, provider_id: 'l2', facts: { auto: false } }]); // not "out of office"
+  const { getMeta } = await import('@/lib/db'); expect((await getMeta<any[]>('unmatched'))!.map((x) => x.id)).toEqual(['l3']);
+  await matchReply('l3', kite); await pollReplies();
+  expect(await getMeta('unmatched')).toEqual([]); expect((await one(`select company_id from messages where provider_id='l3'`)).company_id).toBe(kite);
+  await q(`delete from tasks where type='reply.process' and company_id = any($1)`, [[kite, dune]]); loose = []; await saveSettings({ testInbox: '' });
 });

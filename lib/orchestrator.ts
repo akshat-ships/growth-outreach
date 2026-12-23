@@ -7,7 +7,7 @@ import { enqueue, log } from './agents/memory';
 import { discover } from './agents/discovery';
 import { research } from './agents/research';
 import { qualify } from './agents/qualification';
-import { findContact, researchPerson } from './agents/contact';
+import { lookAgainDaily, findContact, researchPerson } from './agents/contact';
 import { draftIntro, sendFollowUp, sendMessage, sweepFollowUps } from './agents/outreach';
 import { handleReply, pollReplies } from './agents/agent';
 import { startScraper } from './connectors/github';
@@ -128,7 +128,7 @@ export async function startRun(trigger: 'schedule' | 'manual' | 'websites', day:
 export async function housekeeping(live = false) {
   const due = async (k: string, ms: number) => { const t = await getMeta<number>(k); if (t && Date.now() - t < ms) return false; await setMeta(k, Date.now()); return true; };
   if (!isDemo() && (await due('last_poll', live ? 7_000 : 120_000))) await enqueue('reply.poll', {});
-  if (await due('last_sweep', 3_600_000)) { await enqueue('outreach.sweep', {}); await tidyErrors(); }
+  if (await due('last_sweep', 3_600_000)) { await enqueue('outreach.sweep', {}); await tidyErrors(); await lookAgainDaily(); }
   const again = await dueForAnotherTry();
   if (again.length) { await retry(again); await wakeScraper().catch((e) => recordError(e, { step: 'github.start', doing: 'Starting the scraper', outcome: 'handed' })); }
 }

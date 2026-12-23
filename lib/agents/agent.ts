@@ -5,10 +5,10 @@
  */
 import { createHash } from 'node:crypto';
 import { isDemo, NotConnected, Permanent } from '../config';
-import { j, one, q, tx } from '../db';
+import { j, one, q, tx, getMeta, setMeta } from '../db';
 import { settings } from '../settings';
 import { nextStep, readReply, suggestReply, type Obs, type ReplyRead, type StepRead } from '../ai';
-import { calendarBusy, calendarCreate, calendarMove, gmailThread, googleAccount } from '../connectors/google';
+import { calendarBusy, calendarCreate, calendarMove, gmailThread, googleAccount, gmailFrom } from '../connectors/google';
 import { HttpError } from '../connectors/http';
 import { demoBusy } from '../demo/data';
 import { stripQuoted } from '../rules/email';
@@ -88,6 +88,9 @@ async function calendar(companyId: number) {
 export async function pollReplies(): Promise<string> {
   if (isDemo() || !(await googleAccount())) return 'No inbox to check';
   const threads = await q<{ thread_id: string; company_id: number }>(`select distinct thread_id, company_id from messages where thread_id is not null and not simulated and at > now() - interval '60 days'`);
+  const test = (await settings()).testInbox;
+  // A demo mailbox run by a bot may mark every answer as automatic. From that one address it isn't an away message.
+  const auto = (m: { auto: boolean; from: string }) => m.auto && !(test && m.from.toLowerCase().includes(test));
   let n = 0;
   for (const t of threads) {
     if (await one(`select 1 from messages where company_id=$1 and status='sending'`, [t.company_id])) continue;
@@ -97,9 +100,10 @@ export async function pollReplies(): Promise<string> {
       await q(`insert into messages(company_id,direction,kind,subject,body,status,approved_hash,approved_by,provider_id,thread_id,rfc_id,at) values($1,'out','reply',$2,$3,'sent','written-in-gmail','person',$4,$5,$6,$7) on conflict do nothing`, [t.company_id, m.subject, stripQuoted(m.body), m.id, t.thread_id, m.rfcId, m.at]);
     for (const m of g.incoming) {
       if (/mailer-daemon|postmaster/i.test(m.from)) { await bounced(t.company_id, m.id, t.thread_id, m.body, m.at); continue; }
-      if (await receive(t.company_id, { subject: m.subject, body: m.body, providerId: m.id, threadId: t.thread_id, rfcId: m.rfcId, at: m.at, auto: m.auto })) n++;
+      if (await receive(t.company_id, { subject: m.subject, body: m.body, providerId: m.id, threadId: t.thread_id, rfcId: m.rfcId, at: m.at, auto: auto(m) })) n++;
     }
   }
+  if (test) n += await strays(test);
   return `${n} new replies`;
 }
 async function bounced(companyId: number, id: string, threadId: string, body: string, at: Date) {
@@ -109,6 +113,32 @@ async function bounced(companyId: number, id: string, threadId: string, body: st
   await q(`update contacts set email_status='invalid' where company_id=$1 and selected`, [companyId]);
   await mistake(companyId, 'bounce', `${p?.email ?? 'The address'} bounced`, 'Marked invalid; it will not be used again.');
   await escalate(companyId, 'contact', 'An email bounced', 'The address does not accept mail. Enter another one or choose someone else.');
+}
+/** Answers from the test inbox that came as new emails instead of in our thread: matched by what they answer, then by the company named. */
+async function strays(test: string): Promise<number> {
+  const open = await q<{ company_id: number; name: string; since: Date }>(`select m.company_id, c.name, min(m.at) since from messages m join companies c on c.id=m.company_id where m.direction='out' and m.status='sent' and not m.simulated and lower(m.sent_to)=lower($1) group by 1, 2`, [test]);
+  if (!open.length) return 0;
+  const first = Math.min(...open.map((o) => +new Date(o.since)));
+  const found = await gmailFrom(test, async (ids) => new Set((await q<{ id: string }>('select provider_id id from messages where provider_id = any($1) union select id from mail_seen where id = any($1)', [ids])).map((r) => r.id)));
+  let n = 0; const lost: Unmatched[] = [];
+  for (const m of found.filter((x) => +x.at > first)) {
+    const byRef = m.refs.length ? await q<{ company_id: number }>('select distinct company_id from messages where rfc_id = any($1)', [m.refs]) : [];
+    const named = (t: string) => open.filter((o) => +m.at > +new Date(o.since) && new RegExp(`(^|[^\\p{L}\\p{N}])${o.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(t));
+    const hit = byRef.length === 1 ? byRef[0] : [named(m.subject), named(m.body)].find((x) => x.length === 1)?.[0] ?? (open.length === 1 ? open[0] : null);
+    if (!hit) { lost.push({ id: m.id, threadId: m.threadId, rfcId: m.rfcId, subject: m.subject, body: m.body.slice(0, 5000), at: m.at.toISOString() }); continue; }
+    if (await receive(hit.company_id, { subject: m.subject, body: m.body, providerId: m.id, threadId: m.threadId, rfcId: m.rfcId, at: m.at })) n++;
+  }
+  await setMeta('unmatched', lost);
+  return n;
+}
+export type Unmatched = { id: string; threadId: string; rfcId: string | null; subject: string; body: string; at: string };
+/** A person says which conversation it belongs to, or that it isn't one. */
+export async function matchReply(id: string, companyId: number | null) {
+  const all = (await getMeta<Unmatched[]>('unmatched')) ?? [], m = all.find((x) => x.id === id);
+  if (!m) return;
+  if (companyId) await receive(companyId, { subject: m.subject, body: m.body, providerId: m.id, threadId: m.threadId, rfcId: m.rfcId, at: new Date(m.at) });
+  else await q('insert into mail_seen(id) values($1) on conflict do nothing', [id]);
+  await setMeta('unmatched', all.filter((x) => x.id !== id));
 }
 export async function receive(companyId: number, m: { subject: string; body: string; providerId: string; threadId: string; rfcId?: string | null; at?: Date; auto?: boolean; simulated?: boolean }): Promise<number | null> {
   return tx(async () => {
